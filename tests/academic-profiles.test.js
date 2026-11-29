@@ -98,3 +98,30 @@ test('refresh reads verified Scholar hits from HTML and recomputes saved metrics
  assert.equal(patch.academic_metrics.best.citations.value,21);
  assert.equal(patch.academic_metrics.best.i10_index.value,3);
 });
+
+
+test('an ORCID-linked lab homepage supplies both profiles even with a generic title and a blocked ResearchGate page',async()=>{
+ const {discoverAuthorInformation,authorInformationPatch}=await import('../supabase/functions/_shared/author-information.js');
+ const orcid='0000-0002-1825-0097',homepage='https://faculty.example.edu/quantum-research';
+ const scholar='https://scholar.google.com/citations?user=Alice123',gate='https://www.researchgate.net/profile/Alice-Smith';
+ const person={english_name:'Alice Smith',aliases:['Alice Smith'],original_names:['Alice Smith'],institution:'Example University',orcid,papers:[]};
+ const rows=await discoverAuthorInformation(person,parseHTML,{resolve:async()=>['8.8.8.8'],fetcher:async address=>{
+  const url=new URL(address);
+  if(url.hostname==='pub.orcid.org'&&url.pathname.endsWith('/person'))return Response.json({'researcher-urls':{'researcher-url':[
+   {'url-name':'Lab homepage',url:{value:homepage}}
+  ]}});
+  if(url.href===homepage)return new Response('<title>Quantum lab</title><a href="'+scholar+'">Google Scholar</a><a href="'+gate+'">ResearchGate</a>');
+  if(url.hostname==='scholar.google.com'&&url.searchParams.get('user')==='Alice123'){
+   assert.equal(url.searchParams.get('hl'),'en');
+   return new Response('<div id="gsc_prf_in">Alice Smith (王丽)</div><table id="gsc_rsb_st"><tr><td>Citations</td><td>314</td></tr><tr><td>h-index</td><td>9</td></tr><tr><td>i10-index</td><td>12</td></tr></table>');
+  }
+  return new Response('',{status:403});
+ }});
+ const patch=authorInformationPatch(person,{}, {},rows);
+ assert.equal(patch.profile_url,homepage);
+ assert.equal(patch.scholar_url,scholar);
+ assert.equal(patch.researchgate_url,gate);
+ assert.equal(patch.academic_metrics.best.citations.value,314);
+ assert.equal(patch.academic_metrics.best.h_index.value,9);
+ assert.equal(patch.academic_metrics.best.i10_index.value,12);
+});

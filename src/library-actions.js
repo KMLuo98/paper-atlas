@@ -3,6 +3,16 @@ import {db, api, signedPDF, updatePaper,ensureStorageSpace} from './cloud.js';
 import {extractPDF} from './pdf-text.js';
 import {escapeHTML as e} from './core.js';
 
+export function applyPaperMetadata(paper,patch,{analyzed=false}={}){
+  const changed=analyzed||['authors','title','doi','published_at','arxiv_date'].some(field=>
+    field in patch&&JSON.stringify(paper[field])!==JSON.stringify(patch[field]));
+  Object.assign(paper,patch);
+  if(changed&&paper.authors?.length){
+    const EventClass=document.defaultView?.CustomEvent||CustomEvent;
+    document.dispatchEvent(new EventClass('pa-authors-changed',{detail:{paperId:paper.id}}));
+  }
+}
+
 export function createLibraryActions({state, modal, icon, busy, toast, refresh, render, go, uiIcons}) {
   function progress(info) {
     let banner = document.querySelector('#batch-status');
@@ -19,7 +29,8 @@ export function createLibraryActions({state, modal, icon, busy, toast, refresh, 
       }
       p.full_text = text;
       const result=await api('analyze',{paper_id:p.id});
-      Object.assign(p, result.paper); document.dispatchEvent(new (document.defaultView?.Event||Event)('pa-authors-changed')); return p;
+      applyPaperMetadata(p,result.paper,{analyzed:true});
+      return p;
     } catch (error) {
       if (error.status === 429) throw error;
       p.status = 'error'; p.analysis_error = error.message;

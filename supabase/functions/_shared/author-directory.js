@@ -48,13 +48,13 @@ export function buildAuthorDirectory(papers, profiles = []) {
   }
   return [...grouped.values()].map(({key, profile, records}) => {
     const names = unique(records.flatMap(r => [r.name, ...(r.aliases || [])]));
-    const inferred = splitAuthorName(englishName(names)), first_name = profile ? profile.first_name : inferred.first_name, last_name = profile ? profile.last_name : inferred.last_name;
+    const inferred = splitAuthorName(englishName(names)), first_name = profile?.first_name || inferred.first_name, last_name = profile?.last_name || inferred.last_name;
     const aliases = unique([...names, ...(profile?.aliases || []), [first_name, last_name].filter(Boolean).join(' ')]);
     const ownPapers = unique(records.flatMap(r => r.papers || [])).map(id => paperMap.get(id)).filter(Boolean).sort((a, b) => String(b.published_at || b.created_at || '').localeCompare(String(a.published_at || a.created_at || '')));
     const institutions = unique(records.flatMap(r => r.institutions || [r.institution]));
     return {key, profile, identity_keys: unique([...records.map(r => r.id), ...(profile?.identity_keys || [])]), first_name, last_name, english_name: [first_name, last_name].filter(Boolean).join(' '),
-      name_format: profile?.name_format || 'default', aliases, original_names: names, institution: profile?.institution ?? institutions[0] ?? '', institutions,
-      email: profile?.email ?? records.find(r => r.email)?.email ?? '', orcid: profile?.orcid || records.find(r => r.orcid)?.orcid || '', profile_url: profile?.profile_url || '',scholar_url:profile?.scholar_url||'',researchgate_url:profile?.researchgate_url||'',academic_metrics:profile?.academic_metrics||{sources:[],best:{}},
+      name_format: profile?.name_format || 'default', aliases, original_names: names, institution: profile?.institution || institutions[0] || '', institutions,
+      email: profile?.email || records.find(r => r.email)?.email || '', orcid: profile?.orcid || records.find(r => r.orcid)?.orcid || '', profile_url: profile?.profile_url || '',scholar_url:profile?.scholar_url||'',researchgate_url:profile?.researchgate_url||'',academic_metrics:profile?.academic_metrics||{sources:[],best:{}},
       papers: ownPapers, paper_count: ownPapers.length, published_count: ownPapers.filter(publishedPaper).length,
       photo_path: profile?.photo_path || '', photo_source: profile?.photo_source || '', photo_source_url: profile?.photo_source_url || '',
       keywords: profile?.keywords || [], research_summary: profile?.research_summary || '', keywords_paper_ids: profile?.keywords_paper_ids || [], keywords_generated_at: profile?.keywords_generated_at || null};
@@ -117,7 +117,7 @@ export function authorIndexValue(person, sort, format) {
 export function researchPapers(person) {return person.papers.filter(p=>p.status==='ready'||p.summary||p.keyword_pairs?.length);}
 function fingerprint(value) {const str=JSON.stringify(value);let a=2166136261,b=5381;for(let i=0;i<str.length;i++){a=Math.imul(a^str.charCodeAt(i),16777619);b=Math.imul(b,33)^str.charCodeAt(i);}return (a>>>0).toString(16).padStart(8,'0')+(b>>>0).toString(16).padStart(8,'0');}
 export function authorEnrichmentKey(person, kind) {
-  if(kind==='information')return fingerprint(['author-info-v4',person.first_name,person.last_name,[...(person.aliases||[])].sort(),authorInstitutions(person),person.email||'',person.orcid||'',person.profile_url||'',person.scholar_url||'',person.researchgate_url||'',person.papers.map(p=>[p.id,p.published_at||p.arxiv_date||null]).sort((a,b)=>a[0].localeCompare(b[0]))]);
+  if(kind==='information')return fingerprint(['author-info-v5',person.first_name,person.last_name,[...(person.aliases||[])].sort(),authorInstitutions(person),person.email||'',person.orcid||'',person.profile_url||'',person.scholar_url||'',person.researchgate_url||'',person.papers.map(p=>[p.id,p.title,p.doi,p.published_at||p.arxiv_date||null]).sort((a,b)=>a[0].localeCompare(b[0]))]);
   if(kind==='photo')return fingerprint(['school-photo-names-v5',person.first_name,person.last_name,person.original_names,authorInstitutions(person),person.profile_url,person.scholar_url,person.researchgate_url,person.orcid,person.papers.map(p=>[p.id,p.published_at||p.arxiv_date||null]).sort((a,b)=>a[0].localeCompare(b[0]))]);
   return fingerprint(researchPapers(person).map(p=>[p.id,p.title,p.summary||'',p.keyword_pairs||p.keywords||[]]).sort((a,b)=>a[0].localeCompare(b[0])));
 }
@@ -127,17 +127,40 @@ export function authorPhotoInputsChanged(person,patch){
  const names=value=>JSON.stringify([...new Set((value||[]).map(n=>String(n).trim()).filter(Boolean))].sort());
  return 'aliases' in patch&&names(patch.aliases)!==names(person.aliases);
 }
-export function authorEnrichmentTasks(authors,{photosOnly=false,force=false,now=Date.now()}={}) {
- const tasks=[];
- for(const person of authors)for(const kind of photosOnly?['photo']:['photo','keywords']) {
-  const p=person.profile||{},key=authorEnrichmentKey(person,kind),prefix=kind==='photo'?'photo_lookup':'keywords_lookup';
-  if(kind==='photo'&&person.photo_path)continue;
-  if(kind==='keywords'&&(!researchPapers(person).length||p.keywords_manual))continue;
-  if(Date.parse(p[prefix+'_lease_until']||'')>now)continue;
-  if(!force&&p[prefix+'_key']===key&&p[prefix+'_status']!=='running')continue;
-  tasks.push({author_key:person.key,kind,title:person.english_name||person.original_names[0]||'',identity_keys:person.identity_keys});
- }
- return tasks;
+export function missingAuthorInformation(person) {
+  const fields=['first_name','last_name','institution','email','orcid','profile_url','scholar_url','researchgate_url']
+    .filter(field=>!String(person[field]||'').trim());
+  if(!person.aliases?.length)fields.push('aliases');
+  const best=person.academic_metrics?.best||{};
+  for(const field of ['publications','citations','h_index','i10_index']){
+    if(!Number.isSafeInteger(best[field]?.value))fields.push(field);
+  }
+  return fields;
+}
+
+export function authorInformationDue(person,{force=false,now=Date.now(),key=authorEnrichmentKey(person,'information')}={}) {
+  if(!missingAuthorInformation(person).length)return false;
+  const profile=person.profile;
+  if(force||!profile?.information_lookup_status||profile.information_lookup_key!==key)return true;
+  return profile.information_lookup_status==='source_unavailable'&&
+    now-Date.parse(profile.information_lookup_at||0)>=30*60*1000;
+}
+
+export function authorEnrichmentTasks(authors,{photosOnly=false,force=false,forceInformation=false,now=Date.now()}={}) {
+  const tasks=[];
+  for(const person of authors){
+    const task=kind=>({author_key:person.key,kind,identity_keys:person.identity_keys});
+    if(!photosOnly&&authorInformationDue(person,{force:forceInformation,now}))tasks.push(task('information'));
+    for(const kind of photosOnly?['photo']:['photo','keywords']){
+      const p=person.profile||{},key=authorEnrichmentKey(person,kind),prefix=kind==='photo'?'photo_lookup':'keywords_lookup';
+      if(kind==='photo'&&person.photo_path)continue;
+      if(kind==='keywords'&&(!researchPapers(person).length||p.keywords_manual||(forceInformation&&person.keywords?.length)))continue;
+      if(Date.parse(p[prefix+'_lease_until']||'')>now)continue;
+      if(!force&&p[prefix+'_key']===key&&p[prefix+'_status']!=='running')continue;
+      tasks.push(task(kind));
+    }
+  }
+  return tasks;
 }
 
 export function searchAuthorPapers(papers,query=''){

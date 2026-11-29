@@ -1,7 +1,7 @@
 import {academicProfileURL,bestAcademicMetrics} from './academic-profiles.js';
-import {authorInformationPrompt,authorInformationPatch,missingAuthorInformation} from './author-information.js';
+import {authorInformationPrompt,authorInformationPatch} from './author-information.js';
 import {authorPhotoIdentity} from './author-photos.js';
-import {buildAuthorDirectory, researchPapers, authorEnrichmentKey,authorPhotoInputsChanged} from './author-directory.js';
+import {buildAuthorDirectory, researchPapers, authorEnrichmentKey,authorPhotoInputsChanged,authorInformationDue,missingAuthorInformation} from './author-directory.js';
 import {normalizeORCID} from './author-identity.js';
 import {splitContext} from './library-context.js';
 import {publicPhotoURL} from '../mail-api/photos.js';
@@ -94,9 +94,9 @@ export async function authorAction({service, userId, body, allPapers, model, lim
   if(body.action==='author_match_information'){
     const refreshMetrics=body.refresh_metrics===true;
     const missing=missingAuthorInformation(person);if(!refreshMetrics&&!missing.length)return {profile:base,skipped:true,information_status:'complete',information_missing:[]};
-    await limit('author-info:'+userId,30,60);
     const key=authorEnrichmentKey(person,'information');
-    if(!refreshMetrics&&body.automatic===true&&base.information_lookup_key===key&&base.information_lookup_status&&base.information_lookup_status!=='source_unavailable')return {profile:base,skipped:true,information_status:base.information_lookup_status};
+    if(!refreshMetrics&&body.automatic===true&&!authorInformationDue(person,{key}))return {profile:base,skipped:true,information_status:base.information_lookup_status};
+    await limit('author-info:'+userId,30,60);
     const sources=await discoverInformation(person,{missingOnly:!refreshMetrics});if(!sources.length){const saved=await save({information_lookup_key:key,information_lookup_status:sources.diagnostics?.some(s=>s.blocked||s.failed)?'source_unavailable':'not_found',information_lookup_at:new Date().toISOString()});return {...saved,information_status:saved.profile.information_lookup_status,information_missing:missing,information_diagnostics:sources.diagnostics||[]};}
     const modelSources=sources.filter(source=>source.academic?.identity_status!=='ambiguous');
     let raw={};try{if(modelSources.length)raw=await model(authorInformationPrompt+` Only fill the listed missing_fields; existing fields must not be returned or replaced. Also extract first_name, last_name, scholar_url and researchgate_url as {value,source}. Extract metrics:[{provider,source,evidence,field,value}] with fields publications,citations,h_index,i10_index. Evidence must quote the explicit metric label and integer verbatim from the provided source. Never estimate metrics. Verified public biographies and institutional pages may explicitly quote Google Scholar or ResearchGate metrics; for such snapshots the evidence must include the provider name, metric label and value verbatim.`,{missing_fields:refreshMetrics?[...new Set([...missing,'publications','citations','h_index','i10_index'])]:missing,author:{names:person.aliases,orcid:person.orcid,institutions:person.institutions},sources:modelSources},true);}catch(error){if(!sources.some(s=>s.academic||s.identity_fields))throw error;}

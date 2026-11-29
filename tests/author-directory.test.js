@@ -55,12 +55,17 @@ test('author search tolerates misspellings and group indices match count/name or
 });
 test('default author work reuses completed results, retries after new papers, and preserves manual edits',()=>{
  const p=buildAuthorDirectory(papers.map(p=>({...p,status:'ready'}))).find(p=>p.orcid===orcid);p.profile={};
- assert.deepEqual(authorEnrichmentTasks([p]).map(t=>t.kind),['photo','keywords']);
- p.profile={photo_lookup_key:authorEnrichmentKey(p,'photo'),photo_lookup_status:'not_found',keywords_lookup_key:authorEnrichmentKey(p,'keywords'),keywords_lookup_status:'ready'};
+ assert.deepEqual(authorEnrichmentTasks([p]).map(t=>t.kind),['information','photo','keywords']);
+ const informationKey=authorEnrichmentKey(p,'information');
+ p.profile={information_lookup_key:informationKey,information_lookup_status:'not_found',photo_lookup_key:authorEnrichmentKey(p,'photo'),photo_lookup_status:'not_found',keywords_lookup_key:authorEnrichmentKey(p,'keywords'),keywords_lookup_status:'ready'};
+ assert.equal(authorEnrichmentTasks([p]).length,0);
+ p.profile.information_lookup_status='source_unavailable';
+ p.profile.information_lookup_at=new Date().toISOString();
  assert.equal(authorEnrichmentTasks([p]).length,0);
  p.papers.push({id:'new',title:'New arXiv paper',journal:'arXiv',status:'ready',summary:'A new result'});p.paper_count++;
- assert.equal(authorEnrichmentTasks([p]).length,2);
- p.photo_path='owner/manual.jpg';p.profile.keywords_manual=true;assert.equal(authorEnrichmentTasks([p]).length,0);
+ assert.deepEqual(authorEnrichmentTasks([p]).map(t=>t.kind),['information','photo','keywords']);
+ p.photo_path='owner/manual.jpg';p.profile.keywords_manual=true;
+ assert.deepEqual(authorEnrichmentTasks([p]).map(t=>t.kind),['information']);
 });
 
 test('one-click photo matching saves only verified matches and never overwrites a manual photo',async()=>{

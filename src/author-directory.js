@@ -23,13 +23,14 @@ function authorIndexStops(groups,limit=10) {
 export function createAuthorDirectory({state, shell, icon, modal, busy, toast, go, goBack=()=>go('author-directory'), uiIcons}) {
   let owner = '', profiles = [], photos = new Map(), loadedAt = 0, loading = null, revision = 0;
   let maintenance=null, maintenanceTimer=null, repaintTimer=null, rescan=false, paused=false, listPaint=null, pendingRequest=null;
+  const newPaperIds=new Set();
   let mergeMode=false, mergeSource='';
   let preferences = {view: 'cards', sort: 'name', format: 'given_family'}, query = '';
   let directoryStamp='',directoryRows=[],affiliationCache=new WeakMap();
   const ownerId = () => state.user?.id || 'demo';
   function switchOwner() {
     if (owner === ownerId()) return;
-    clearAuthorPhotoCache(owner);if(maintenance)maintenance.stopped=true;maintenance=null;paused=false;pendingRequest=null;rescan=false;owner = ownerId(); profiles = []; photos.clear(); loadedAt = 0; loading = null; query = '';directoryStamp='';directoryRows=[];affiliationCache=new WeakMap();
+    clearAuthorPhotoCache(owner);if(maintenance)maintenance.stopped=true;maintenance=null;paused=false;pendingRequest=null;rescan=false;newPaperIds.clear();owner = ownerId(); profiles = []; photos.clear(); loadedAt = 0; loading = null; query = '';directoryStamp='';directoryRows=[];affiliationCache=new WeakMap();
     try {preferences = {...{view: 'cards', sort: 'name', format: 'given_family'}, ...JSON.parse(localStorage.getItem('pa-author-view-' + owner) || '{}')};} catch {}
   }
   function persist() {try {localStorage.setItem('pa-author-view-' + owner, JSON.stringify(preferences));} catch {}}
@@ -317,27 +318,117 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     clearTimeout(repaintTimer);repaintTimer=setTimeout(()=>{if(document.querySelector('#authors-results'))listPaint?.();else if(location.hash.startsWith('#/author/')&&!document.querySelector('.dialog-backdrop')&&!document.activeElement?.matches('input,textarea,select')){const key=decodeURIComponent(location.hash.slice('#/author/'.length));if(key==='profile:'+profile.id||profile.identity_keys?.includes(key))renderDetail(key,()=>location.hash==='#/author/'+encodeURIComponent(key)).catch(error=>toast(error.message));}},500);
   }
   async function startMaintenance({photosOnly=false,information=false,force=false,authorKeys=null}={}){
-    if(!state.user||state.demo||state.isAdmin)return;
-    if(maintenance?.running){if(force&&(photosOnly||information)){pendingRequest={photosOnly,information,force,authorKeys};maintenance.stopped=true;}rescan=true;return;}
-    if(paused&&!force)return;paused=false;const prior=JSON.stringify(profiles.map(p=>[p.id,p.updated_at]));await load();const id=ownerId();
-    if(prior!==JSON.stringify(profiles.map(p=>[p.id,p.updated_at]))){if(document.querySelector('#authors-results'))listPaint?.();else if(location.hash.startsWith('#/author/')&&!document.querySelector('.dialog-backdrop')){const route=location.hash,key=decodeURIComponent(route.slice('#/author/'.length));renderDetail(key,()=>location.hash===route).catch(error=>toast(error.message));}}
-    const selectedPeople=people().filter(p=>!authorKeys||authorKeys.includes(p.key));const tasks=authorEnrichmentTasks(selectedPeople,{photosOnly,force:information?false:force}).filter(task=>!information||task.kind!=='keywords'||!selectedPeople.find(p=>p.key===task.author_key)?.keywords?.length);if(information)tasks.unshift(...selectedPeople.map(person=>({kind:'information',author_key:person.key,identity_keys:person.identity_keys})));if(!tasks.length){if(profiles.some(p=>p.photo_lookup_status==='running'||p.keywords_lookup_status==='running'))maintenanceTimer=setTimeout(()=>startMaintenance().catch(error=>toast(error.message)),10000);return;}
-    const job={running:true,stopped:false,total:tasks.length,completed:0,found:0,information:0,keywords:0,errors:0};maintenance=job;paintMaintenance();let next=0,resumeAt=0;
+    if(!state.user||state.demo||state.isAdmin||paused&&!force)return;
+    switchOwner();
+    const id=ownerId(), prior=JSON.stringify(profiles.map(p=>[p.id,p.updated_at]));
+    await load();
+    if(id!==ownerId()||!state.user||paused&&!force)return;
+    if(maintenance?.running){
+      if(force&&(photosOnly||information)){
+        pendingRequest={photosOnly,information,force,authorKeys};
+        maintenance.stopped=true;
+      }else if(maintenance.automatic&&newPaperIds.size){
+        maintenance.restart=true;
+      }
+      rescan=true;
+      return;
+    }
+    paused=false;
+    if(prior!==JSON.stringify(profiles.map(p=>[p.id,p.updated_at]))){
+      if(document.querySelector('#authors-results'))listPaint?.();
+      else if(location.hash.startsWith('#/author/')&&!document.querySelector('.dialog-backdrop')){
+        const route=location.hash,key=decodeURIComponent(route.slice('#/author/'.length));
+        renderDetail(key,()=>location.hash===route).catch(error=>toast(error.message));
+      }
+    }
+    const urgent=person=>person.papers.some(paper=>newPaperIds.has(paper.id));
+    const recent=person=>person.papers.reduce((latest,paper)=>paper.created_at>latest?paper.created_at:latest,'');
+    const selectedPeople=people().filter(p=>!authorKeys||authorKeys.includes(p.key))
+      .map(person=>({person,urgent:urgent(person),recent:recent(person)}))
+      .sort((a,b)=>Number(b.urgent)-Number(a.urgent)||b.recent.localeCompare(a.recent))
+      .map(row=>row.person);
+    if(!force)newPaperIds.clear();
+    const tasks=authorEnrichmentTasks(selectedPeople,{photosOnly,force:force&&!information,forceInformation:information&&force});
+    if(!tasks.length){
+      if(profiles.some(p=>p.photo_lookup_status==='running'||p.keywords_lookup_status==='running')){
+        maintenanceTimer=setTimeout(()=>startMaintenance().catch(error=>toast(error.message)),10000);
+      }
+      return;
+    }
+    const groups=new Map();
+    for(const task of tasks){
+      if(!groups.has(task.author_key))groups.set(task.author_key,[]);
+      groups.get(task.author_key).push(task);
+    }
+    const work=[...groups.values()];
+    const job={running:true,stopped:false,restart:false,automatic:!force,total:tasks.length,completed:0,found:0,information:0,keywords:0,errors:0};
+    maintenance=job;
+    paintMaintenance();
+    let next=0,resumeAt=0;
     const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-    async function worker(){while(next<tasks.length&&!job.stopped&&id===ownerId()){
-      while(state.batchBusy&&!job.stopped)await wait(1200);if(job.stopped||id!==ownerId())break;
-      const task=tasks[next++];for(let attempt=0;;attempt++){
-        while(resumeAt>Date.now()&&!job.stopped)await wait(Math.min(1200,resumeAt-Date.now()));if(job.stopped||id!==ownerId())break;
-        try{const current=people().find(p=>p.key===task.author_key||p.identity_keys.some(key=>task.identity_keys.includes(key)));if(!current)break;
-          const result=await api(task.kind==='information'?'author_match_information':task.kind==='photo'?'author_match_photo':'author_keywords',{author_key:current.key,automatic:!force});if(id!==ownerId())return;
-          await mergeBackground(result);if(task.kind==='information'&&!result.skipped&&result.information_status==='updated'){job.information++;rescan=true;if(!task.enrichedOnce&&(result.information_fields||[]).some(field=>['aliases','orcid','scholar_url','researchgate_url','profile_url'].includes(field))){tasks.push({kind:'information',author_key:'profile:'+result.profile.id,identity_keys:result.profile.identity_keys||current.identity_keys,enrichedOnce:true});job.total++;}}if(task.kind==='photo'&&result.profile?.photo_path)job.found++;if(task.kind==='keywords'&&!result.skipped)job.keywords++;break;
-        }catch(error){if(error.status===429&&attempt<3){resumeAt=Math.max(resumeAt,Date.now()+(error.retryAfter||61)*1000);continue;}job.errors++;break;}
-      }job.completed++;paintMaintenance();
-    }}
-    try{await Promise.all([worker(),worker()]);}finally{job.running=false;paintMaintenance();if(id===ownerId()&&force)toast(information?l('作者信息匹配已完成','Author information matching complete'):l('照片匹配已完成：','Photo matching complete: ')+job.found);if(pendingRequest&&id===ownerId()){const request=pendingRequest;pendingRequest=null;await startMaintenance(request);}else if(rescan&&!job.stopped){rescan=false;scheduleAutomatic();}}
+    const currentJob=()=>!job.stopped&&id===ownerId();
+    const actions={information:'author_match_information',photo:'author_match_photo',keywords:'author_keywords'};
+    async function worker(){
+      while(next<work.length&&currentJob()&&!job.restart){
+        while(state.batchBusy&&currentJob()&&!job.restart)await wait(1200);
+        if(!currentJob()||job.restart)break;
+        for(const task of work[next++]){
+          for(let attempt=0;currentJob();attempt++){
+            while(resumeAt>Date.now()&&currentJob())await wait(Math.min(1200,resumeAt-Date.now()));
+            if(!currentJob())break;
+            try{
+              const person=people().find(p=>p.key===task.author_key||p.identity_keys.some(key=>task.identity_keys.includes(key)));
+              if(!person)break;
+              const result=await api(actions[task.kind],{author_key:person.key,automatic:!force});
+              if(id!==ownerId())return;
+              await mergeBackground(result);
+              if(task.kind==='information'&&!result.skipped&&result.information_status==='updated'){
+                job.information++;
+                rescan=true;
+              }
+              if(task.kind==='photo'&&result.profile?.photo_path)job.found++;
+              if(task.kind==='keywords'&&!result.skipped)job.keywords++;
+              break;
+            }catch(error){
+              if(error.status===429&&attempt<3){
+                resumeAt=Math.max(resumeAt,Date.now()+(error.retryAfter||61)*1000);
+                continue;
+              }
+              job.errors++;
+              break;
+            }
+          }
+          if(!currentJob())break;
+          job.completed++;
+          paintMaintenance();
+        }
+      }
+    }
+    try{
+      await Promise.all([worker(),worker()]);
+    }finally{
+      job.running=false;
+      paintMaintenance();
+      if(id===ownerId()){
+        if(force&&!job.stopped)toast(information?l('作者信息匹配已完成','Author information matching complete'):l('照片匹配已完成：','Photo matching complete: ')+job.found);
+        if(pendingRequest){
+          const request=pendingRequest;
+          pendingRequest=null;
+          await startMaintenance(request);
+        }else if(rescan&&!paused){
+          rescan=false;
+          scheduleAutomatic();
+        }
+      }
+    }
   }
   function scheduleAutomatic(){if(!state.user||state.demo||state.isAdmin)return;clearTimeout(maintenanceTimer);maintenanceTimer=setTimeout(()=>startMaintenance().catch(error=>toast(error.message)),1400);}
   document.addEventListener('click',event=>{const back=event.target.closest?.('[data-author-back]');if(!back||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();goBack('author-directory');});
-  document.addEventListener('pa-authors-changed',()=>{paused=false;scheduleAutomatic();});
+  document.addEventListener('pa-authors-changed',event=>{
+    switchOwner();
+    if(event.detail?.paperId)newPaperIds.add(event.detail.paperId);
+    paused=false;
+    scheduleAutomatic();
+  });
   return {async networkProfiles(){await load(false,{loadPhotos:false});return profiles;},renderList, renderDetail,mountPaperAuthors, scheduleAutomatic, stop,reset(){stop();clearAuthorPhotoCache(owner);clearAuthorPhotoCache(ownerId());photos.clear();owner='';paused=false;}};
 }

@@ -80,6 +80,39 @@ function auditOpenAlexWorks(row, identity, works) {
   return verifiedOrcid || supported || names.some(name => hasName(identity,name)) ? 'verified' : null;
 }
 
+function openAlexRecord(row) {
+  return {
+    url:row.id, name:row.display_name, alternatives:row.display_name_alternatives || [], orcid:row.orcid,
+    observedOrcids:row.observed_orcids || [],
+    affiliations:(row.affiliations || []).map(item => item.institution?.display_name).filter(Boolean),
+    metrics:{publications:row.works_count, citations:row.cited_by_count, h_index:row.summary_stats?.h_index, i10_index:row.summary_stats?.i10_index}
+  };
+}
+
+async function publisherOrcidForAnchor(row, identity, localWorks, sample, get) {
+  const id=normalizeORCID(row.orcid);
+  if(!validOrcid(id)||!localWorks.length)return '';
+  const coauthors=work=>(work.authorships||[]).filter(byline=>byline.author?.id!==row.url)
+    .map(byline=>titleKey(byline.raw_author_name||byline.author?.display_name)).filter(Boolean);
+  const peers=new Set(localWorks.flatMap(coauthors));
+  const local=new Set(localWorks.map(work=>normalizeDOI(work.doi)));
+  const candidates=sample.filter(work=>coauthors(work).some(name=>peers.has(name))&&
+    (work.authorships||[]).some(byline=>byline.author?.id===row.url&&normalizeORCID(byline.raw_orcid)===id&&
+      hasName(identity,byline.raw_author_name)&&hasAffiliation(identity,byline.raw_author_name,workAffiliations(byline))));
+  const dois=[...new Set([...candidates.map(work=>normalizeDOI(work.doi)),...local])]
+    .filter(doi=>/^10\.\d{4,9}\/\S+$/.test(doi)).slice(0,4);
+  const checks=await Promise.allSettled(dois.map(async doi=>{
+    const {message}=await get('https://api.crossref.org/works/'+encodeURIComponent(doi));
+    if(normalizeDOI(message?.DOI)!==doi)return false;
+    const fullName=author=>[author.given,author.family].filter(Boolean).join(' ');
+    const authors=(message.author||[]).filter(author=>hasName(identity,fullName(author)));
+    if(authors.length!==1||normalizeORCID(authors[0].ORCID)!==id)return false;
+    return local.has(doi)||hasAffiliation(identity,fullName(authors[0]),(authors[0].affiliation||[]).map(org=>org.name))&&
+      (message.author||[]).some(author=>author!==authors[0]&&peers.has(titleKey(fullName(author))));
+  }));
+  return checks.some(check=>check.value===true)?id:'';
+}
+
 async function openAlexAuthors(person, identity, titles, get) {
   const orcid = normalizeORCID(identity.orcid);
   const key = globalThis.Deno?.env.get('OPENALEX_API_KEY');
@@ -108,8 +141,9 @@ async function openAlexAuthors(person, identity, titles, get) {
       (!orcid || !validOrcid(normalizeORCID(raw_orcid)) || normalizeORCID(raw_orcid) === orcid));
     if (matches.length !== 1) continue;
     const {author,raw_author_name} = matches[0];
-    const match = evidence.get(author.id) || {dois:new Set(), affiliated:false};
+    const match = evidence.get(author.id) || {dois:new Set(), works:[], affiliated:false};
     match.dois.add(doi);
+    match.works.push(work);
     match.affiliated ||= hasAffiliation(identity,raw_author_name || author.display_name,workAffiliations(matches[0]));
     evidence.set(author.id,match);
   }
@@ -125,23 +159,41 @@ async function openAlexAuthors(person, identity, titles, get) {
     const data = await authors({search:identity.name});
     for (const row of data.results || []) if (isAuthorID(row.id)) records.set(row.id,row);
   }
-  const rows = [...records.values()].map(row => ({
-    url:row.id, name:row.display_name, alternatives:row.display_name_alternatives || [], orcid:row.orcid,
-    observedOrcids:row.observed_orcids || [],
-    affiliations:(row.affiliations || []).map(item => item.institution?.display_name).filter(Boolean),
-    metrics:{publications:row.works_count, citations:row.cited_by_count, h_index:row.summary_stats?.h_index, i10_index:row.summary_stats?.i10_index}
-  }));
-  const verifiedOrcid = !orcid && await verifiedRegistryOrcid(rows,identity,dois,titles,get);
-  const verifiedIdentity = verifiedOrcid ? {...identity,orcid:verifiedOrcid} : identity;
-  const matched = selectAuthor(rows,verifiedIdentity,new Set(),anchors);
-  if (!matched) return null;
-  // A small sample of highly cited works checks the works that affect the published metrics most.
-  const {results} = await query('works',{
-    filter:'author.id:' + matched.url.split('/').at(-1), select:'authorships',
-    sort:'cited_by_count:desc', per_page:'16'
-  });
-  const identityStatus = auditOpenAlexWorks(matched,verifiedIdentity,results);
-  return identityStatus && {...matched,verifiedOrcid,identityStatus};
+  let rows=[...records.values()].map(openAlexRecord);
+  let verifiedOrcid=!orcid&&await verifiedRegistryOrcid(rows,identity,dois,titles,get);
+  let verifiedIdentity=verifiedOrcid?{...identity,orcid:verifiedOrcid}:identity;
+  let matched=selectAuthor(rows,verifiedIdentity,new Set(),anchors);
+  if(!matched)return null;
+  // Inspect a sample of highly cited papers, whose bylines are independent of the author record.
+  const sample=async row=>(await query('works',{
+    filter:'author.id:'+row.url.split('/').at(-1),select:'doi,authorships',sort:'cited_by_count:desc',per_page:'16'
+  })).results;
+  const results=await sample(matched);
+  const identityStatus=auditOpenAlexWorks(matched,verifiedIdentity,results);
+  if(identityStatus==='verified'&&!verifiedIdentity.orcid&&anchors.has(matched.url)){
+    // A new paper can be filed under a small split profile. Confirm its ORCID using
+    // publisher metadata for the same DOI or a paper with verified shared coauthors.
+    verifiedOrcid=await publisherOrcidForAnchor(matched,identity,evidence.get(matched.url).works,results,get);
+    if(verifiedOrcid){
+      verifiedIdentity={...identity,orcid:verifiedOrcid};
+      try{
+        const data=await authors({filter:'orcid:'+verifiedOrcid});
+        for(const row of data.results||[])if(isAuthorID(row.id))records.set(row.id,row);
+        rows=[...records.values()].map(openAlexRecord);
+      }catch{/* Name and local DOI results remain available. */}
+      const stronger=selectAuthor(rows,verifiedIdentity,new Set(),anchors);
+      if(stronger&&stronger.url!==matched.url){
+        try{
+          if(auditOpenAlexWorks(stronger,verifiedIdentity,await sample(stronger))==='verified')matched=stronger;
+        }catch{/* Retain the independently confirmed smaller record. */}
+      }
+    }
+  }
+  const id=normalizeORCID(verifiedIdentity.orcid);
+  const supersedes=identityStatus==='verified'&&id&&normalizeORCID(matched.orcid)===id?
+    rows.filter(row=>row.url!==matched.url&&normalizeORCID(row.orcid)===id&&hasName(identity,row.name,...row.alternatives)&&
+      row.metrics.publications<matched.metrics.publications).map(row=>row.url):[];
+  return identityStatus&&{...matched,verifiedOrcid,identityStatus,supersedes};
 }
 
 export async function discoverAuthorMetricIndexes(person, identity, read, stamp) {
@@ -170,6 +222,6 @@ export async function discoverAuthorMetricIndexes(person, identity, read, stamp)
     }];
     const metrics = Object.fromEntries(Object.entries(row.metrics).filter(([,value]) => Number.isSafeInteger(value) && value >= 0));
     if (!Object.keys(metrics).length) return [];
-    return [{url:row.url, title:row.name, text:provider + ' · ' + row.name, ...(row.verifiedOrcid?{identity_fields:{orcid:row.verifiedOrcid}}:{}), academic:{provider, url:row.url, metrics, checked_at:stamp,...(row.identityStatus?{identity_status:row.identityStatus}:{})}}];
+    return [{url:row.url, title:row.name, text:provider + ' · ' + row.name, ...(row.verifiedOrcid?{identity_fields:{orcid:row.verifiedOrcid}}:{}), academic:{provider, url:row.url, metrics, checked_at:stamp,...(row.identityStatus?{identity_status:row.identityStatus}:{}),...(row.supersedes?.length?{supersedes:row.supersedes}:{})}}];
   });
 }

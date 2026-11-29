@@ -140,3 +140,47 @@ test('the raw publisher ORCID can invalidate an OpenAlex profile with a matching
   assert.equal(rows[0].academic.identity_status,'ambiguous');
   assert.deepEqual(rows[0].academic.metrics,{});
 });
+
+
+test('a publisher-verified ORCID joins a recent DOI to the stronger split profile without counting a namesake', async () => {
+  const author={...identity,orcid:''},doi='10.1103/library-article',neighbor='10.1088/other-article';
+  const org=author.organization, small='https://openalex.org/A12', major='https://openalex.org/A21';
+  const candidate=(id,count,registry=orcid,institution=org)=>({id,orcid:registry,display_name:author.name,
+    affiliations:[{institution:{display_name:institution}}],works_count:count,cited_by_count:count*10});
+  const byline=(id,name,raw_orcid='',affiliation=org)=>({author:{id},raw_author_name:name,raw_orcid,raw_affiliation_strings:[affiliation]});
+  const local={doi,authorships:[byline(small,author.name),byline('https://openalex.org/A5','Alice Smith')]};
+  const sibling={doi:neighbor,authorships:[byline(small,author.name,orcid),byline('https://openalex.org/A5','Alice Smith')]};
+  const different='0000-0002-1797-0172';
+  for(const publisherId of [orcid,different]){
+    const rows=await discoverAuthorMetricIndexes({papers:[{doi}]},author,async value=>{
+      const url=new URL(value),filter=url.searchParams.get('filter')||'';
+      if(url.hostname==='pub.orcid.org')return '{}';
+      if(url.hostname==='api.crossref.org'&&decodeURIComponent(url.pathname).endsWith(neighbor))return JSON.stringify({message:{DOI:neighbor,author:[
+        {given:'Kaiming',family:'Luo',ORCID:publisherId,affiliation:[{name:org}]},{given:'Alice',family:'Smith'}
+      ]}});
+      if(url.hostname!=='api.openalex.org')throw Error('unavailable');
+      if(url.pathname==='/authors')return JSON.stringify({results:[
+        candidate(small,2),candidate(major,137,orcid,'Former University'),candidate('https://openalex.org/A1',290,different)
+      ]});
+      if(filter.startsWith('doi:'))return JSON.stringify({results:[local]});
+      if(filter==='author.id:A12')return JSON.stringify({results:[local,sibling]});
+      if(filter==='author.id:A21')return workSample('A21',author.name,orcid,'Former University');
+      return JSON.stringify({results:[]});
+    },stamp);
+    if(publisherId!==orcid){
+      assert.equal(rows[0].url,small);
+      assert.equal(rows[0].identity_fields,undefined);
+      continue;
+    }
+    assert.equal(rows[0].url,major);
+    assert.equal(rows[0].identity_fields.orcid,orcid);
+    assert.deepEqual(rows[0].academic.supersedes,[small]);
+    const stale={provider:'OpenAlex',url:small,metrics:{publications:2,citations:20}};
+    const stable={provider:'scholar',url:'https://scholar.google.com/citations?user=abc123',metrics:{citations:50,h_index:7}};
+    const {academic_metrics}=academicInformationPatch({academic_metrics:{sources:[stale,stable]}},rows,{missingOnly:true});
+    assert.equal(academic_metrics.best.publications.value,137);
+    assert.equal(academic_metrics.best.h_index.value,7);
+    assert.equal(academic_metrics.best.citations.value,50);
+    assert.deepEqual(academic_metrics.sources.map(source=>source.url),[stable.url,major]);
+  }
+});
