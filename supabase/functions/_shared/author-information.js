@@ -93,7 +93,8 @@ export async function discoverAuthorInformation(person,parseHTML,options={}){
  for(const result of webRows)if(result.status==='fulfilled')rows.push(...result.value.rows);
  const institutional=institutionalHomepage(rows,identity);
  if(institutional&&!person.profile_url)institutional.identity_fields={profile_url:institutional.url};
- rows.push(...academicRows,...indexed);
+ // A second search may surface the same URL with only a snippet.
+ rows.push(...indexed,...academicRows);
  const sources=[...new Map(rows.filter(row=>row.academic||row.trusted_publication||row.trusted_orcid||photoIdentityEvidence(identity,{headings:[row.candidate_name||row.title],text:row.text,orcids:(row.text||'').match(/\d{4}-\d{4}-\d{4}-\d{3}[\dX]/gi)||[]})).map(row=>[row.url,row])).values()];
  // Keep the ORCID record's explicit links if a metrics record uses the same URL.
  const orcidRow=rows.find(row=>row.trusted_orcid),sameSource=orcidRow&&sources.find(row=>row.url===orcidRow.url);

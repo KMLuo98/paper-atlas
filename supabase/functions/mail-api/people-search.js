@@ -12,7 +12,29 @@ function decodeHTML(s,parseHTML){const {document}=parseHTML('<textarea>'+String(
 function resolvedLink(value,base){try{let u=new URL(value,base);if(/(^|\.)google\./.test(u.hostname)&&u.pathname==='/url')u=new URL(u.searchParams.get('q')||u.searchParams.get('url')||'');if(/(^|\.)bing\.com$/.test(u.hostname)&&u.pathname.startsWith('/ck/')){const encoded=u.searchParams.get('u')||'';if(encoded.startsWith('a1'))u=new URL(atob(encoded.slice(2).replace(/-/g,'+').replace(/_/g,'/')));}return publicPhotoURL(u.href);}catch{return '';}}
 export function engineResults(html,engine,parseHTML,c){const provider=new URL(engine).hostname.includes('google')?'Google':new URL(engine).hostname.includes('baidu')?'百度':'Bing',rows=[],matches=c.matchName||((value)=>nameOnlyMatch(value,c.name));
  if(/<rss\b/i.test(html)){for(const match of html.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)){const field=k=>decodeHTML(match[1].match(new RegExp('<'+k+'[^>]*>([\\s\\S]*?)</'+k+'>','i'))?.[1]||'',parseHTML),link=field('link'),url=link&&resolvedLink(link,engine),title=field('title'),snippet=field('description').replace(/<[^>]+>/g,' ');if(url&&matches(title+' '+snippet))rows.push({url,title,snippet,provider});}}
- else{const {document}=parseHTML(html);for(const a of document.querySelectorAll('a[href]')){const url=resolvedLink(a.getAttribute('href'),engine);if(!url)continue;const host=new URL(url).hostname,internal=/(^|\.)(?:google\.[a-z.]+|bing\.com|baidu\.com)$/.test(host);if(internal&&!(host.endsWith('baidu.com')&&new URL(url).pathname==='/link')&&!c.acceptSearchHost?.(url))continue;const title=(a.querySelector('h3')?.textContent||a.textContent||'').replace(/\s+/g,' ').trim(),snippet=a.closest('.g,.b_algo,.result,.c-container,[data-hveid]')?.textContent?.replace(/\s+/g,' ').slice(0,1800)||title;if(title&&matches(title+' '+snippet))rows.push({url,title:title.slice(0,280),snippet,provider});}}
+ else{
+  const {document}=parseHTML(html);
+  for(const a of document.querySelectorAll('a[href]')){
+   let url=resolvedLink(a.getAttribute('href'),engine);
+   const card=a.closest('.b_algo,.g,.result,.c-container'),heading=a.querySelector('h2,h3')||a.closest('h2,h3');
+   if(c.profileResults&&a.closest('.b_algo')&&heading){
+    let raw;
+    try{raw=new URL(a.getAttribute('href'),engine);}catch{continue;}
+    if(/(^|\.)bing\.com$/.test(raw.hostname)&&raw.pathname.startsWith('/ck/')&&(!url||/(^|\.)bing\.com$/.test(new URL(url).hostname))){
+     const cite=card?.querySelector('cite')?.textContent?.trim().replace(/\s*[›»]\s*/g,'/');
+     const shown=cite&&publicPhotoURL(/^https:\/\//i.test(cite)?cite:'https://'+cite);
+     if(shown&&c.acceptResultURL?.(shown))url=shown;
+    }
+   }
+   if(!url)continue;
+   const parsed=new URL(url),host=parsed.hostname,internal=/(^|\.)(?:google\.[a-z.]+|bing\.com|baidu\.com)$/.test(host);
+   if(internal&&!(host.endsWith('baidu.com')&&parsed.pathname==='/link')&&!c.acceptSearchHost?.(url))continue;
+   const title=((c.profileResults?heading:a.querySelector('h3'))?.textContent||a.textContent||'').replace(/\s+/g,' ').trim();
+   const summary=c.profileResults&&card?.querySelector('.b_caption p,.VwiC3b,[data-sncf],.result__snippet,.c-abstract')?.textContent;
+   const snippet=(summary||(card||a.closest('[data-hveid]'))?.textContent||title).replace(/\s+/g,' ').trim().slice(0,1800);
+   if(title&&matches(title+' '+snippet))rows.push({url,title:title.slice(0,280),snippet,provider});
+  }
+ }
  const seen=new Set();return rows.filter(r=>(!c.acceptResultURL||c.acceptResultURL(r.url))&&!seen.has(r.url)&&seen.add(r.url)).slice(0,10);
 }
 function imageNameMatch(value,name){const target=words(personName(name)).split(' ').filter(Boolean);if(target.length<2)return nameOnlyMatch(value,name);const hay=' '+words(value)+' ';return [target,[...target].reverse()].some(parts=>new RegExp(' '+parts.join(' (?:[a-z] ){0,2}')+' ','u').test(hay));}

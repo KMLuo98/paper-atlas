@@ -1,14 +1,15 @@
 import {authorAffiliations} from './author-affiliations.js';
 import {safeFetch,bounded,text,publicPhotoURL} from '../mail-api/photos.js';
-import {engineResults} from '../mail-api/people-search.js';
+import {engineResults,searchNameVariants} from '../mail-api/people-search.js';
 import {photoIdentityEvidence,authorPhotoIdentity,authorSearchNames,scholarlyNameMatch} from './author-photos.js';
 import {normalizeORCID} from './author-identity.js';
 import {discoverAuthorMetricIndexes} from './author-metric-indexes.js';
 import {normalizeDOI} from './publication.js';
 export function academicProfileURL(value){
  const safe=publicPhotoURL(value);if(!safe)return null;const u=new URL(safe);
- if(['com','com.hk','com.cn','co.uk','de','fr','es','it','ch','at','nl','ca','com.au','co.in','co.jp','co.kr','com.br'].some(domain=>u.hostname==='scholar.google.'+domain)&&u.pathname==='/citations'&&/^[\w-]{4,80}$/.test(u.searchParams.get('user')||''))return {provider:'scholar',url:'https://scholar.google.com/citations?user='+u.searchParams.get('user')};
- if(/^(?:www\.)?researchgate\.net$/.test(u.hostname)&&/^\/profile\/[^/]+\/?$/.test(u.pathname))return {provider:'researchgate',url:'https://www.researchgate.net'+u.pathname.replace(/\/$/,'')};
+ if(['com','com.hk','com.cn','com.tw','com.sg','co.uk','de','fr','es','it','ch','at','nl','ca','com.au','co.in','co.jp','co.kr','com.br'].some(domain=>u.hostname==='scholar.google.'+domain)&&u.pathname==='/citations'&&/^[\w-]{4,80}$/.test(u.searchParams.get('user')||''))return {provider:'scholar',url:'https://scholar.google.com/citations?user='+u.searchParams.get('user')};
+ const researchGate=u.pathname.match(/^\/profile\/([^/]+)(?:\/(?:publications|research|stats))?\/?$/i);
+ if(/^(?:www\.)?researchgate\.net$/.test(u.hostname)&&researchGate&&!/%2f|%5c/i.test(researchGate[1]))return {provider:'researchgate',url:'https://www.researchgate.net/profile/'+researchGate[1]};
  return null;
 }
 export function wikidataAcademicLinks(entity,person){
@@ -107,11 +108,55 @@ function matchesPublication(person,content) {
  });
 }
 
+function profileNameMatches(identity,title) {
+ const name=String(title||'').replace(/^\s*(?:Google Scholar|ResearchGate|谷歌学术)\s*[|:：—–-]\s*/i,'')
+  .split(/\s*[|｜]\s*|\s+[—–-]\s+/u)[0].trim();
+ return [identity.name,...(identity.aliases||[])].some(alias=>scholarlyNameMatch(alias,name));
+}
+
+function profileIdentityProof(person,identity,title,snippet) {
+ if(!profileNameMatches(identity,title))return 0;
+ const content=title+' '+snippet;
+ const ids=[...new Set((content.match(/\d{4}-\d{4}-\d{4}-\d{3}[\dX]/gi)||[]).map(normalizeORCID))];
+ const orcid=normalizeORCID(identity.orcid);
+ if(orcid&&ids.length===1)return ids[0]===orcid?3:-1;
+ if(matchesPublication(person,content))return 2;
+ const domain=String(person.email||'').toLowerCase().match(/@([\w.-]+\.(?:edu|ac)(?:\.[a-z]{2})?)$/i)?.[1];
+ const verified=String(snippet||'').toLowerCase().match(/\bverified (?:e-?mail )?at ([\w.-]+)/)?.[1]?.replace(/\.+$/,'');
+ if(domain&&verified===domain)return 1;
+ return photoIdentityEvidence(identity,{headings:[title],text:content,orcids:ids})?1:0;
+}
+
+function searchMetrics(candidate,parseHTML) {
+ const values=new Map();
+ for(const hit of candidate.hits){
+  if(!hit.proof)continue;
+  const escape=value=>String(value||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const metrics=candidate.provider==='scholar'?indexedScholarMetrics(hit.snippet):parseAcademicMetrics('<main>'+escape(hit.snippet)+'</main>',candidate.provider,parseHTML);
+  for(const [field,value] of Object.entries(metrics)){
+   if(!values.has(field))values.set(field,new Set());
+   values.get(field).add(value);
+  }
+ }
+ return Object.fromEntries([...values].filter(([,found])=>found.size===1).map(([field,found])=>[field,[...found][0]]));
+}
+
 export async function discoverAcademicProfiles(person,parseHTML,options={}){
  options={deadline:Date.now()+55000,...options};const identity={...(options.identity||authorPhotoIdentity(person)),orcid:person.orcid||''};identity.organization_aliases=[...new Set([...(identity.organization_aliases||[]),...authorAffiliations(person).flatMap(r=>[r.school,...(r.aliases||[])])])];const names=authorSearchNames(identity),candidates=new Map(),rows=[],stamp=new Date().toISOString();
- for(const value of [person.scholar_url,person.researchgate_url,person.profile_url]){const p=academicProfileURL(value);if(p)candidates.set(p.url,{...p,explicit:true});}
- const diagnostics=new Map();const read=async(url,accept='text/html')=>{const host=new URL(url).hostname,entry=diagnostics.get(host)||{host,readable:0,blocked:0,failed:0};diagnostics.set(host,entry);try{const result=await safeFetch(url,accept,options);if(!result.response.ok){if([401,403,429].includes(result.response.status))entry.blocked++;else entry.failed++;await result.response.body?.cancel();throw Error('Public source unavailable');}const body=text(await bounded(result.response,1800000));if(/<title[^>]*>[^<]*(?:captcha|access denied|just a moment|temporarily unavailable|sign in)/i.test(body)){entry.blocked++;throw Error('Public source restricted');}entry.readable++;return body;}catch(error){if(!entry.blocked&&!entry.failed)entry.failed++;throw error;}};
- const best=person.academic_metrics?.best||{},needsMetric=field=>!options.missingOnly||!Number.isSafeInteger(best[field]?.value),needsProvider=provider=>!person[provider==='scholar'?'scholar_url':'researchgate_url']||(provider==='scholar'?['publications','citations','h_index','i10_index']:['publications','citations','h_index']).some(needsMetric);
+ const remember=(profile,proof={})=>{
+  if(!candidates.has(profile.url))candidates.set(profile.url,{...profile,hits:[]});
+  return Object.assign(candidates.get(profile.url),proof);
+ };
+ for(const value of [person.scholar_url,person.researchgate_url,person.profile_url]){
+  const profile=academicProfileURL(value);
+  if(profile)remember(profile,{explicit:true});
+ }
+ const diagnostics=new Map();const read=async(url,accept='text/html')=>{const host=new URL(url).hostname,entry=diagnostics.get(host)||{host,readable:0,blocked:0,failed:0};diagnostics.set(host,entry);try{const result=await safeFetch(url,accept,options);if(!result.response.ok){if([401,403,429].includes(result.response.status))entry.blocked++;else entry.failed++;await result.response.body?.cancel();throw Error('Public source unavailable');}const body=text(await bounded(result.response,1800000));if(!body.trim())throw Error('Empty public response');if(/<title[^>]*>[^<]*(?:captcha|access denied|just a moment|temporarily unavailable|sign in)/i.test(body)){entry.blocked++;throw Error('Public source restricted');}entry.readable++;return body;}catch(error){if(!entry.blocked&&!entry.failed)entry.failed++;throw error;}};
+ const providers=['scholar','researchgate'];
+ const best=person.academic_metrics?.best||{},needsMetric=field=>!options.missingOnly||!Number.isSafeInteger(best[field]?.value);
+ const needsMetrics=provider=>(provider==='scholar'?['publications','citations','h_index','i10_index']:['publications','citations','h_index']).some(needsMetric);
+ const knownProfile=provider=>academicProfileURL(person[provider==='scholar'?'scholar_url':'researchgate_url'])?.url;
+ const needsProvider=provider=>!knownProfile(provider)||needsMetrics(provider);
  const scholarDirectoryTask=(async()=>{
   if(!needsProvider('scholar')||person.scholar_url||!identity.name)return;
   const queries=[...new Set([identity.name,...names])].slice(0,3);
@@ -123,7 +168,7 @@ export async function discoverAcademicProfiles(person,parseHTML,options={}){
     const link=result.querySelector('.gs_ai_name a,.gsc_oai_name a');
     if(!link||!photoIdentityEvidence(identity,{headings:[link.textContent],text:result.textContent}))continue;
     const profile=academicProfileURL(new URL(link.getAttribute('href'),url).href);
-    if(profile?.provider==='scholar'&&!candidates.has(profile.url))candidates.set(profile.url,profile);
+    if(profile?.provider==='scholar')remember(profile,{author_directory:true});
    }
   }));
  })();
@@ -141,40 +186,41 @@ export async function discoverAcademicProfiles(person,parseHTML,options={}){
    if(!verified)return;
    for(const link of document.querySelectorAll('a[href]')){
     let url;try{url=new URL(link.getAttribute('href'),homepage).href;}catch{continue;}
-    const p=academicProfileURL(url),prior=p&&candidates.get(p.url);
-    if(p&&needsProvider(p.provider))candidates.set(p.url,{...prior,...p,verified_link:true});
+    const profile=academicProfileURL(url);
+    if(profile&&needsProvider(profile.provider))remember(profile,{verified_link:true});
    }
   };
   await Promise.allSettled([follow(person.profile_url),follow(options.orcidHomepage),Promise.resolve(options.homepageHint).then(follow)]);
  })();
- const knowledgeTask=(async()=>{if(!person.orcid||!['scholar','researchgate'].some(provider=>!person[provider==='scholar'?'scholar_url':'researchgate_url']))return;try{const u=new URL('https://www.wikidata.org/w/api.php');u.search=new URLSearchParams({action:'wbsearchentities',format:'json',language:'en',search:identity.name,limit:'3'}).toString();const data=JSON.parse(await read(u.href,'application/json'));await Promise.allSettled((data.search||[]).filter(hit=>/^Q\d+$/.test(hit.id)).slice(0,3).map(async hit=>{const data=JSON.parse(await read('https://www.wikidata.org/wiki/Special:EntityData/'+hit.id+'.json','application/json'));for(const p of wikidataAcademicLinks(data.entities?.[hit.id],person)){const existing=person[p.provider==='scholar'?'scholar_url':'researchgate_url'];if(!existing&&!candidates.has(p.url))candidates.set(p.url,{...p,verified_link:true});}}));}catch{}})();
- let orcidText='';const orcid=normalizeORCID(person.orcid),orcidTask=(async()=>{if(!/^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/.test(orcid))return;try{const personData=JSON.parse(await read(`https://pub.orcid.org/v3.0/${orcid}/person`,'application/json'));orcidText=JSON.stringify(personData);for(const link of personData['researcher-urls']?.['researcher-url']||[]){const p=academicProfileURL(link.url?.value);if(p)candidates.set(p.url,{...p,verified_link:true});}}catch{}try{if(!needsMetric('publications'))return;const data=JSON.parse(await read(`https://pub.orcid.org/v3.0/${orcid}/works`,'application/json'));if(Array.isArray(data.group))rows.push({url:'https://orcid.org/'+orcid,title:identity.name,text:identity.name+' '+orcid+' '+orcidText,academic:{provider:'orcid',url:'https://orcid.org/'+orcid,metrics:{publications:orcidPublicationCount(data)},checked_at:stamp}});}catch{}})();
- const variants=names.slice(0,5);
+ const knowledgeTask=(async()=>{if(!person.orcid||!['scholar','researchgate'].some(provider=>!person[provider==='scholar'?'scholar_url':'researchgate_url']))return;try{const u=new URL('https://www.wikidata.org/w/api.php');u.search=new URLSearchParams({action:'wbsearchentities',format:'json',language:'en',search:identity.name,limit:'3'}).toString();const data=JSON.parse(await read(u.href,'application/json'));await Promise.allSettled((data.search||[]).filter(hit=>/^Q\d+$/.test(hit.id)).slice(0,3).map(async hit=>{const data=JSON.parse(await read('https://www.wikidata.org/wiki/Special:EntityData/'+hit.id+'.json','application/json'));for(const p of wikidataAcademicLinks(data.entities?.[hit.id],person)){const existing=person[p.provider==='scholar'?'scholar_url':'researchgate_url'];if(!existing)remember(p,{verified_link:true});}}));}catch{}})();
+ let orcidText='';const orcid=normalizeORCID(person.orcid),orcidTask=(async()=>{if(!/^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/.test(orcid))return;try{const personData=JSON.parse(await read(`https://pub.orcid.org/v3.0/${orcid}/person`,'application/json'));orcidText=JSON.stringify(personData);for(const link of personData['researcher-urls']?.['researcher-url']||[]){const p=academicProfileURL(link.url?.value);if(p)remember(p,{verified_link:true});}}catch{}try{if(!needsMetric('publications'))return;const data=JSON.parse(await read(`https://pub.orcid.org/v3.0/${orcid}/works`,'application/json'));if(Array.isArray(data.group))rows.push({url:'https://orcid.org/'+orcid,title:identity.name,text:identity.name+' '+orcid+' '+orcidText,academic:{provider:'orcid',url:'https://orcid.org/'+orcid,metrics:{publications:orcidPublicationCount(data)},checked_at:stamp}});}catch{}})();
+ const variants=[...new Set(names.flatMap(searchNameVariants))].slice(0,5);
  let next=0;
  const worker=async()=>{
   while(next<variants.length){
-   const name=variants[next++];
-   await Promise.allSettled(['scholar','researchgate'].filter(needsProvider).flatMap(provider=>{
-    const site=provider==='scholar'?'scholar.google.com/citations':'researchgate.net/profile/';
-    const known=academicProfileURL(person[provider==='scholar'?'scholar_url':'researchgate_url'])?.url;
-    const quoted='site:'+site+' "'+name+'"';
-    const fuzzy='site:'+site+' '+name+' '+identity.organization;
-    const chinese=/\p{Script=Han}/u.test(name);
-    const bing=new URLSearchParams({q:fuzzy,mkt:chinese?'zh-CN':'en-US',setlang:chinese?'zh-Hans':'en'});
+   const name=variants[next++],chinese=/\p{Script=Han}/u.test(name);
+   await Promise.allSettled(providers.filter(needsProvider).flatMap(provider=>{
+    const site=provider==='scholar'?'scholar.google.com':'researchgate.net';
+    const label=provider==='scholar'?(chinese?'谷歌学术':'Google Scholar'):'ResearchGate';
+    const quoted='"'+name.replace(/"/g,'')+'"',platform=quoted+' '+label;
+    const domain='site:'+site+' '+name;
+    const locale={mkt:chinese?'zh-CN':'en-US',setlang:chinese?'zh-Hans':'en'};
     const acceptProfile=url=>academicProfileURL(url)?.provider===provider;
     return [
-     'https://www.bing.com/search?'+bing,
-     'https://www.bing.com/search?'+new URLSearchParams({...Object.fromEntries(bing),format:'rss'}),
-     'https://www.google.com/search?'+new URLSearchParams({q:quoted,num:'6'})
+     'https://www.bing.com/search?'+new URLSearchParams({q:platform,count:'10',...locale}),
+     'https://www.bing.com/search?'+new URLSearchParams({q:domain,format:'rss',...locale}),
+     'https://www.google.com/search?'+new URLSearchParams({q:'site:'+site+' '+quoted,num:'8'}),
+     ...(chinese?['https://cn.bing.com/search?'+new URLSearchParams({q:domain,count:'10',...locale})]:[])
     ].map(async url=>{
      const html=await read(url,'text/html,application/rss+xml');
-     for(const hit of engineResults(html,url,parseHTML,{name,matchName:()=>true,acceptSearchHost:acceptProfile,acceptResultURL:acceptProfile})){
-      const profile=academicProfileURL(hit.url);
-      if(profile?.provider!==provider||(known&&profile.url!==known))continue;
-      const verified=photoIdentityEvidence(identity,{headings:[hit.title],text:hit.snippet,orcids:(hit.snippet||'').match(/\d{4}-\d{4}-\d{4}-\d{3}[\dX]/gi)||[]});
-      const prior=candidates.get(profile.url);
-      if(verified&&!prior?.indexed)candidates.set(profile.url,{...prior,...profile,indexed:hit});
-      else if(!prior)candidates.set(profile.url,profile);
+     for(const hit of engineResults(html,url,parseHTML,{name,profileResults:true,matchName:()=>true,acceptSearchHost:acceptProfile,acceptResultURL:acceptProfile})){
+      const profile=academicProfileURL(hit.url),known=knownProfile(provider);
+      if(!profile||known&&profile.url!==known)continue;
+      const proof=profileIdentityProof(person,identity,hit.title,hit.snippet);
+      if(proof>0){
+       const candidate=remember(profile);
+       if(!candidate.hits.some(prior=>prior.title===hit.title&&prior.snippet===hit.snippet))candidate.hits.push({...hit,proof});
+      }else if(proof===0&&profileNameMatches(identity,hit.title))remember(profile);
      }
     });
    }));
@@ -183,18 +229,22 @@ export async function discoverAcademicProfiles(person,parseHTML,options={}){
  const indexTask = identity.name && (['publications','citations','h_index','i10_index'].some(needsMetric)||!orcid&&(person.papers||[]).some(paper=>paper.doi))
    ? discoverAuthorMetricIndexes(person,identity,read,stamp).then(found => rows.push(...found)) : null;
  await Promise.allSettled([worker(),worker(),orcidTask,homepageTask,knowledgeTask,scholarDirectoryTask,indexTask]);
- if(needsProvider('researchgate')&&!person.researchgate_url&&![...candidates.values()].some(p=>p.provider==='researchgate'&&(p.indexed||p.verified_link))){
+ if(needsProvider('researchgate')&&!person.researchgate_url&&![...candidates.values()].some(p=>p.provider==='researchgate'&&(p.hits.length||p.verified_link))){
   const slugs=[...new Set([identity.name,...names].filter(name=>/^[\p{Script=Latin} .’'\-]+$/u.test(name))
    .map(name=>{const parts=name.trim().split(/\s+/);return parts.length>1?[parts[0],parts.at(-1)].join('-'):'';}).filter(Boolean))].slice(0,2);
-  for(const slug of slugs){const profile=academicProfileURL('https://www.researchgate.net/profile/'+encodeURIComponent(slug));if(profile&&!candidates.has(profile.url))candidates.set(profile.url,profile);}
+  for(const slug of slugs){const profile=academicProfileURL('https://www.researchgate.net/profile/'+encodeURIComponent(slug));if(profile)remember(profile);}
  }
- const priority=p=>p.explicit?3:p.verified_link?2:p.indexed?1:0;
+ const priority=p=>p.explicit?10:p.verified_link?8:Math.max(p.author_directory?2:0,...p.hits.map(hit=>hit.proof*2));
  const choices=[...candidates.values()].filter(p=>needsProvider(p.provider)).sort((a,b)=>priority(b)-priority(a));
  const verifiedProfiles=[];
- await Promise.allSettled([...choices.filter(p=>p.provider==='scholar').slice(0,4),...choices.filter(p=>p.provider==='researchgate').slice(0,4)].map(async p=>{
-  // A verified search hit or ORCID link can establish the URL even if the page is unavailable.
-  const escape=value=>String(value||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');const indexed=p.indexed?(p.provider==='scholar'?indexedScholarMetrics(p.indexed.snippet):parseAcademicMetrics('<main>'+escape(p.indexed.snippet)+'</main>',p.provider,parseHTML)):{};
-  const entry={url:p.url,title:identity.name,text:identity.name+' '+p.url+' '+(p.indexed?.snippet||''),academic:{provider:p.provider,url:p.url,metrics:indexed,metric_methods:Object.fromEntries(Object.keys(indexed).map(k=>[k,'indexed_snippet'])),checked_at:stamp}};
+ await Promise.allSettled(providers.flatMap(provider=>choices.filter(p=>p.provider===provider).slice(0,4)).map(async p=>{
+  // Indexed evidence establishes the URL independently of a live metrics request.
+  let confidence=priority(p);
+  const indexed=searchMetrics(p,parseHTML);
+  const entry={url:p.url,title:identity.name,text:identity.name+' '+p.url,
+   academic:{provider:p.provider,url:p.url,metrics:indexed,metric_methods:Object.fromEntries(Object.keys(indexed).map(k=>[k,'indexed_snippet'])),checked_at:stamp}};
+  const record=()=>{if(confidence)verifiedProfiles.push({entry,confidence});};
+  if(confidence&&!needsMetrics(p.provider)){record();return;}
   try{const page=new URL(p.url);
    if(p.provider==='scholar'){
     page.searchParams.set('hl','en');
@@ -204,23 +254,25 @@ export async function discoverAcademicProfiles(person,parseHTML,options={}){
 
    const diagnostic=diagnostics.get(new URL(p.url).hostname);if(diagnostic){diagnostic.profile_heading=heading.slice(0,160);diagnostic.metrics_table_rows=document.querySelectorAll('#gsc_rsb_st tr').length;}
    if(/captcha|access denied|verify you are human|just a moment/i.test(document.querySelector('title')?.textContent||''))throw Error('Profile unavailable');
-   const verifiedByName=[identity.name,...identity.aliases].some(name=>scholarlyNameMatch(name,heading))&&(p.explicit||p.verified_link||matchesPublication(person,body));
-   if(verifiedByName||photoIdentityEvidence(identity,{headings:[heading],text:body,orcids:body.match(/\d{4}-\d{4}-\d{4}-\d{3}[\dX]/gi)||[]})){entry.text=heading+'\n'+body.slice(0,18000);const direct=parseAcademicMetrics(html,p.provider,parseHTML);Object.assign(entry.academic.metrics,direct);for(const key of Object.keys(direct))entry.academic.metric_methods[key]='profile_page';
+   const liveProof=profileIdentityProof(person,identity,heading,body);
+   if(liveProof>0||liveProof===0&&confidence&&profileNameMatches(identity,heading)){
+    if(liveProof>0)confidence=Math.max(confidence,liveProof*2+1);
+    entry.text=heading+'\n'+body.slice(0,18000);
+    const direct=parseAcademicMetrics(html,p.provider,parseHTML);
+    Object.assign(entry.academic.metrics,direct);
+    for(const key of Object.keys(direct))entry.academic.metric_methods[key]='profile_page';
     if(p.provider==='scholar'&&needsMetric('publications')&&!('publications' in entry.academic.metrics)){
      const countPage=doc=>[...doc.querySelectorAll('.gsc_a_tr')].map(row=>row.querySelector('a.gsc_a_at')?.getAttribute('href')||row.textContent.trim()).filter(Boolean),articles=new Set(countPage(document));let offset=document.querySelectorAll('.gsc_a_tr').length;
      // Publish a total only if the entire public list was successfully traversed.
      try{for(let page=0;page<20&&offset;page++){const u=new URL(p.url);u.searchParams.set('cstart',String(offset));u.searchParams.set('pagesize','100');u.searchParams.set('hl','en');const {document:next}=parseHTML(await read(u.href)),items=countPage(next);if(!items.length)break;const before=articles.size;items.forEach(v=>articles.add(v));if(articles.size===before)break;offset+=items.length;if(next.querySelector('#gsc_bpf_more')?.hasAttribute('disabled')){entry.academic.metrics.publications=articles.size;break;}}}catch{/* Retain citation metrics; never store a partial publication count. */}
     }
-   }else if(!p.indexed&&!p.verified_link)return;
-  }catch{if(!p.indexed&&!p.verified_link&&!p.explicit)return;}
-  verifiedProfiles.push({entry,priority:priority(p)>=2?priority(p):0});
+   }else if(liveProof<0||document.querySelector('#gsc_prf_in'))return;
+  }catch{/* Keep verified search results when the provider is unavailable. */}
+  record();
  }));
- for(const provider of ['scholar','researchgate']){
-  const candidates=verifiedProfiles.filter(row=>row.entry.academic.provider===provider);
-  if(!candidates.length)continue;
-  const highest=Math.max(...candidates.map(row=>row.priority));
-  const matches=candidates.filter(row=>row.priority===highest);
-  if(matches.length===1)rows.push(matches[0].entry);
+ for(const provider of providers){
+  const matches=verifiedProfiles.filter(row=>row.entry.academic.provider===provider).sort((a,b)=>b.confidence-a.confidence);
+  if(matches[0]&&matches[0].confidence!==matches[1]?.confidence)rows.push(matches[0].entry);
  }
  rows.diagnostics=[...diagnostics.values()];return rows;
 }

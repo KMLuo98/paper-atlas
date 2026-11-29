@@ -14,7 +14,7 @@ test('Bing HTML can confirm profile links after unrelated results even when the 
  const rows=await discoverAcademicProfiles(person,parseHTML,{resolve:async()=>['8.8.8.8'],fetcher:async value=>{
   const url=new URL(value);
   if(url.hostname!=='www.bing.com'||url.searchParams.get('format')==='rss')return new Response('',{status:403});
-  const target=url.searchParams.get('q').includes('researchgate')?gate:scholar;
+  const target=url.searchParams.get('q').toLowerCase().includes('researchgate')?gate:scholar;
   const redirect='https://www.bing.com/ck/a?u=a1'+Buffer.from(target).toString('base64url');
   return new Response('<ol>'+Array.from({length:12},(_,i)=>'<li><a href="https://example.com/'+i+'">Unrelated</a></li>').join('')+
    '<li class="b_algo"><h2><a href="'+redirect+'">Alice Smith</a></h2><p>Example University · 20 Citations</p></li></ol>');
@@ -40,6 +40,7 @@ test('verified author homepage supplies academic links while already complete pr
 test('academic URLs identify actual author profiles and discard tracking, publications and spoofed hosts',()=>{
  assert.deepEqual(academicProfileURL('https://scholar.google.com/citations?hl=en&user=abcdEFG'),{provider:'scholar',url:'https://scholar.google.com/citations?user=abcdEFG'});
  assert.equal(academicProfileURL('https://www.researchgate.net/profile/Alice-Smith/').provider,'researchgate');
+ assert.equal(academicProfileURL('https://www.researchgate.net/profile/Alice-Smith/stats?ev=prf_overview').url,'https://www.researchgate.net/profile/Alice-Smith');
  for(const url of ['https://scholar.google.com.evil.org/citations?user=abcdEFG','https://www.researchgate.net/publication/123','https://scholar.google.com/citations?view_op=search_authors','http://scholar.google.com/citations?user=abcdEFG'])assert.equal(academicProfileURL(url),null);
 });
 test('Scholar reads lifetime metrics, not recent years, and refuses a partial publication total',()=>{
@@ -124,4 +125,63 @@ test('an ORCID-linked lab homepage supplies both profiles even with a generic ti
  assert.equal(patch.academic_metrics.best.citations.value,314);
  assert.equal(patch.academic_metrics.best.h_index.value,9);
  assert.equal(patch.academic_metrics.best.i10_index.value,12);
+});
+
+
+test('search results can verify both homepage URLs from an ORCID and a library paper without fetching the profile pages',async()=>{
+ const scholar='https://scholar.google.com/citations?user=Alice123',gate='https://www.researchgate.net/profile/Alice-Smith';
+ const person={english_name:'Alice Smith',aliases:['Alice Smith'],original_names:['Alice Smith'],orcid:'0000-0002-1825-0097',
+  institution:'Example University',papers:[{title:'Characterizing Learning Outcomes in Networked Communities'}],
+  academic_metrics:{best:Object.fromEntries(['publications','citations','h_index','i10_index'].map(field=>[field,{value:20}]))}};
+ const requestedProfiles=[];
+ const rows=await discoverAcademicProfiles(person,parseHTML,{missingOnly:true,resolve:async()=>['8.8.8.8'],fetcher:async input=>{
+  const url=new URL(input);
+  if(academicProfileURL(input)){requestedProfiles.push(input);return new Response('',{status:403});}
+  if(url.hostname!=='www.bing.com')return new Response('',{status:403});
+  const query=url.searchParams.get('q').toLowerCase();
+  const hit=(href,title,snippet,cite='')=>'<li class="b_algo"><h2><a href="'+href+'">'+title+'</a></h2><cite>'+cite+'</cite><div class="b_caption"><p>'+snippet+'</p></div></li>';
+  if(query.includes('researchgate'))return new Response('<ul>'+hit('/ck/a?opaque=1','Alice Smith | Research profile',person.papers[0].title,'researchgate.net › profile › Alice-Smith')+
+   hit('https://www.researchgate.net/profile/Other-Alice-Smith','Alice Smith | ResearchGate','Example University')+'</ul>');
+  return new Response('<ul>'+hit(scholar,'Alice Smith - Google Scholar','ORCID '+person.orcid)+
+   hit('https://scholar.google.com/citations?user=Wrong987','Alice Smith - Google Scholar','Example University · ORCID 0000-0001-2345-6789')+'</ul>');
+ }});
+ const patch=academicInformationPatch(person,rows,{missingOnly:true});
+ assert.equal(patch.scholar_url,scholar);
+ assert.equal(patch.researchgate_url,gate);
+ assert.deepEqual(requestedProfiles,[]);
+ assert.equal(patch.academic_metrics,undefined);
+});
+
+test('inconsistent citation counts in indexed excerpts keep the verified link without guessing a count',async()=>{
+ const gate='https://www.researchgate.net/profile/Alice-Smith';
+ const person={english_name:'Alice Smith',aliases:['Alice Smith'],original_names:['Alice Smith'],institution:'Example University',papers:[]};
+ const rows=await discoverAcademicProfiles(person,parseHTML,{resolve:async()=>['8.8.8.8'],fetcher:async input=>{
+  const url=new URL(input);
+  const query=url.searchParams.get('q')?.toLowerCase();
+  if(!query?.includes('researchgate'))return new Response('',{status:403});
+  const count=url.hostname==='www.google.com'?110:100;
+  return new Response('<article class="b_algo"><h2><a href="'+gate+'">Alice Smith | ResearchGate</a></h2><div class="b_caption"><p>Example University · '+count+' Citations · 9 h-index</p></div></article>');
+ }});
+ const patch=academicInformationPatch(person,rows);
+ assert.equal(patch.researchgate_url,gate);
+ assert.equal(patch.academic_metrics.best.citations,undefined);
+ assert.equal(patch.academic_metrics.best.h_index.value,9);
+ assert.equal(patch.academic_metrics.best.h_index.method,'indexed_snippet');
+});
+
+
+test('a duplicate Google Scholar snippet in a second search retains the verified profile record',async()=>{
+ const {discoverAuthorInformation,authorInformationPatch}=await import('../supabase/functions/_shared/author-information.js');
+ const scholar='https://scholar.google.com/citations?user=Alice123';
+ const person={english_name:'Alice Smith',aliases:['Alice Smith'],original_names:['Alice Smith'],institution:'Example University',papers:[]};
+ const rows=await discoverAuthorInformation(person,parseHTML,{resolve:async()=>['8.8.8.8'],fetcher:async input=>{
+  const url=new URL(input),query=url.searchParams.get('q');
+  if(url.hostname!=='www.google.com'||!query?.includes('Google Scholar')&&!query?.includes('site:scholar'))return new Response('',{status:403});
+  const snippet=query.includes('h-index')?'Example University':'Example University - Cited by 213';
+  return new Response('<div class="g"><a href="'+scholar+'"><h3>Alice Smith - Google Scholar</h3></a><div class="VwiC3b">'+snippet+'</div></div>');
+ }});
+ const patch=authorInformationPatch(person,{}, {},rows);
+ assert.equal(patch.scholar_url,scholar);
+ assert.equal(patch.academic_metrics.best.citations.value,213);
+ assert.equal(patch.academic_metrics.best.citations.method,'indexed_snippet');
 });

@@ -117,7 +117,10 @@ export function authorIndexValue(person, sort, format) {
 export function researchPapers(person) {return person.papers.filter(p=>p.status==='ready'||p.summary||p.keyword_pairs?.length);}
 function fingerprint(value) {const str=JSON.stringify(value);let a=2166136261,b=5381;for(let i=0;i<str.length;i++){a=Math.imul(a^str.charCodeAt(i),16777619);b=Math.imul(b,33)^str.charCodeAt(i);}return (a>>>0).toString(16).padStart(8,'0')+(b>>>0).toString(16).padStart(8,'0');}
 export function authorEnrichmentKey(person, kind) {
-  if(kind==='information')return fingerprint(['author-info-v5',person.first_name,person.last_name,[...(person.aliases||[])].sort(),authorInstitutions(person),person.email||'',person.orcid||'',person.profile_url||'',person.scholar_url||'',person.researchgate_url||'',person.papers.map(p=>[p.id,p.title,p.doi,p.published_at||p.arxiv_date||null]).sort((a,b)=>a[0].localeCompare(b[0]))]);
+  if(kind==='information'){
+    const version=person.scholar_url&&person.researchgate_url?'author-info-v5':'author-info-v6';
+    return fingerprint([version,person.first_name,person.last_name,[...(person.aliases||[])].sort(),authorInstitutions(person),person.email||'',person.orcid||'',person.profile_url||'',person.scholar_url||'',person.researchgate_url||'',person.papers.map(p=>[p.id,p.title,p.doi,p.published_at||p.arxiv_date||null]).sort((a,b)=>a[0].localeCompare(b[0]))]);
+  }
   if(kind==='photo')return fingerprint(['school-photo-names-v5',person.first_name,person.last_name,person.original_names,authorInstitutions(person),person.profile_url,person.scholar_url,person.researchgate_url,person.orcid,person.papers.map(p=>[p.id,p.published_at||p.arxiv_date||null]).sort((a,b)=>a[0].localeCompare(b[0]))]);
   return fingerprint(researchPapers(person).map(p=>[p.id,p.title,p.summary||'',p.keyword_pairs||p.keywords||[]]).sort((a,b)=>a[0].localeCompare(b[0])));
 }
