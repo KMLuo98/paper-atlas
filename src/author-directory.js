@@ -34,12 +34,32 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     try {preferences = {...{view: 'cards', sort: 'name', format: 'given_family'}, ...JSON.parse(localStorage.getItem('pa-author-view-' + owner) || '{}')};} catch {}
   }
   function persist() {try {localStorage.setItem('pa-author-view-' + owner, JSON.stringify(preferences));} catch {}}
-  async function signPhotos() {
-    const paths = [...new Set(profiles.map(p => p.photo_path).filter(p => p?.startsWith(owner + '/')))];
-    const id=owner,next=await cachedAuthorPhotos(db,id,paths);if(ownerId()===id){photos=next;document.querySelectorAll('[data-author-photo]').forEach(node=>{const url=photos.get(node.dataset.authorPhoto);if(url&&!node.querySelector('img'))node.innerHTML=`<img src="${e(url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`;});for(const preview of document.querySelectorAll('[data-author-photo-preview]'))syncPhotoPreview(preview);}
+  async function cachePhotoURLs(paths) {
+    if(!paths.length)return;
+    const id=owner;
+    const urls=await cachedAuthorPhotos(db,id,paths,{download:false});
+    if(id===ownerId())for(const [path,url] of urls)photos.set(path,url);
   }
 
-  async function load(force = false,{loadPhotos=true}={}) {
+  async function hydratePhotos(root) {
+    const nodes=[...root.querySelectorAll('[data-author-photo]')];
+    const id=owner;
+    await cachePhotoURLs(nodes.map(node=>node.dataset.authorPhoto).filter(Boolean));
+    if(id!==ownerId()||!root.isConnected)return;
+    for(const node of nodes){
+      const url=photos.get(node.dataset.authorPhoto);
+      if(!url||!node.isConnected)continue;
+      const img=node.querySelector('img');
+      if(!img)node.innerHTML='<img src="'+e(url)+'" alt="" loading="lazy" referrerpolicy="no-referrer">';
+      else if(img.getAttribute('src')!==url){
+        delete img.dataset.failed;
+        img.src=url;
+      }
+    }
+    for(const preview of root.querySelectorAll('[data-author-photo-preview]'))syncPhotoPreview(preview);
+  }
+
+  async function load(force = false) {
     switchOwner(); if (state.demo) return;
     if (!force && loadedAt) {if(Date.now()-loadedAt>300000&&!loading)load(true).then(()=>{if(document.querySelector('#authors-results'))listPaint?.();}).catch(()=>{});return;}
     if (loading) return loading;
@@ -51,7 +71,7 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
         if (r.error) throw r.error; rows.push(...r.data); if (r.data.length < 250) break;
       }
       if (ownerId() !== id) return;
-      profiles = rows; loadedAt = Date.now();if(loadPhotos)signPhotos().catch(()=>{});
+      profiles = rows; loadedAt = Date.now();
     })();
     try {await loading;} finally {if (owner === id) loading = null;}
   }
@@ -62,7 +82,12 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     switchOwner();const id=ownerId();let stopped=false;const active=()=>!stopped&&id===ownerId()&&root?.isConnected&&isCurrent();
     const resolve=()=>{const directory=people();return (paper.authors||[]).map(value=>{const author=typeof value==='string'?{name:value}:value,candidates=directory.filter(person=>person.papers.some(p=>p.id===paper.id)&&sameAuthor(author,{name:person.english_name,aliases:person.aliases,orcid:person.orcid}));return {author,person:candidates.length===1?candidates[0]:null};});};
     const paint=()=>{if(!active())return;root.innerHTML=resolve().map(({author,person})=>{const content=`${person&&photos.has(person.photo_path)?photo(person):''}<span class="reader-author-copy"><span class="reader-author-name" data-user-content>${e(author.name||'')}</span><small data-user-content>${e(author.institution||l('机构待补充','Institution unavailable'))}${author.email?' · '+e(author.email):''}</small></span>`;return `<div class="reader-author-row">${person?`<a class="reader-author-link" href="#/${routeFor(person)}" aria-label="${e(l('查看作者详情：','View author: ')+(author.name||''))}">${content}</a>`:`<span class="reader-author-link">${content}</span>`}</div>`;}).join('')||e(l('等待解析','Awaiting analysis'));root.querySelectorAll('img').forEach(img=>img.onerror=()=>img.closest('.author-avatar')?.remove());};
-    paint();load(false,{loadPhotos:false}).then(async()=>{if(!active())return;paint();const paths=resolve().map(row=>row.person?.photo_path).filter(Boolean),signed=await cachedAuthorPhotos(db,id,paths);if(!active())return;for(const [path,url]of signed)photos.set(path,url);paint();}).catch(()=>{});
+    paint();load().then(async()=>{
+      if(!active())return;
+      paint();
+      await cachePhotoURLs(resolve().map(row=>row.person?.photo_path).filter(Boolean));
+      if(active())paint();
+    }).catch(()=>{});
     return()=>{stopped=true;};
   }
   const initialsOf=person=>[person.first_name,person.last_name].filter(Boolean).map(n=>[...n][0]).join('').toUpperCase()||'?';
@@ -118,7 +143,16 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     await load(); if (!isCurrent() || revision !== version) return;
     const authors = people();
     shell(l('作者库', 'Author directory'), `<div class="content author-directory"><div class="row page-head"><div><h1 class="page-title">${l('作者库', 'Author directory')}.</h1></div><button id="authors-refresh" data-mobile-icon aria-label="${l('刷新', 'Refresh')}">${icon('refresh-cw')} <span class="mobile-control-label">${l('刷新', 'Refresh')}</span></button><button id="authors-merge" data-mobile-icon aria-label="${l('合并作者','Merge authors')}" aria-pressed="false">${icon('users-round')} <span class="mobile-control-label">${l('合并作者','Merge authors')}</span></button><button id="authors-match-all" data-mobile-icon aria-label="${l('匹配作者信息','Match author information')}">${icon('sparkles')} <span class="mobile-control-label">${l('匹配作者信息','Match author information')}</span></button></div><div class="author-toolbar"><div class="search-wrap">${icon('search')}<input id="authors-search" type="search" placeholder="${l('搜索姓名、别名、机构或邮箱…', 'Search names, aliases, institutions or email…')}" aria-label="${l('搜索作者', 'Search authors')}" value="${e(query)}"></div><label class="author-mobile-select"><span class="mobile-control-label">${l('排序', 'Sort')}</span><span class="mobile-filter-icon" aria-hidden="true">⇅</span><select id="authors-sort" aria-label="${l('排序', 'Sort')}">${sorts().map(([id,label])=>`<option value="${id}" ${preferences.sort===id?'selected':''}>${label}</option>`).join('')}</select></label><label class="author-mobile-select"><span class="mobile-control-label">${l('姓名格式', 'Name format')}</span><span class="mobile-filter-icon" aria-hidden="true">Aa</span><select id="authors-format" aria-label="${l('姓名格式', 'Name format')}">${formatOptions(preferences.format)}</select></label><div class="view-switch"><button id="authors-cards" aria-label="${l('卡片视图', 'Card view')}" class="${preferences.view === 'cards' ? 'active' : ''}">${icon('layout-grid')}</button><button id="authors-list" aria-label="${l('列表视图', 'List view')}" class="${preferences.view === 'list' ? 'active' : ''}">${icon('list')}</button></div></div><p class="author-merge-hint" hidden>${l('把来源作者拖到要保留的作者上，也可以依次点击两条记录。','Drag the source onto the author you want to retain, or select the two records in order.')}</p><div id="authors-results">${cards(authors)}</div></div>`);
-    const paint = () => {const root=document.querySelector('#authors-results');if(!root)return;mergeSource='';root.innerHTML=cards(people());bindIndex();bindCardActions();};listPaint=paint;bindIndex();bindCardActions();
+    const paint = () => {
+      const root=document.querySelector('#authors-results');
+      if(!root)return;
+      mergeSource='';
+      root.innerHTML=cards(people());
+      bindIndex();bindCardActions();
+      hydratePhotos(root).catch(()=>{});
+    };
+    listPaint=paint;bindIndex();bindCardActions();
+    hydratePhotos(document.querySelector('#authors-results')).catch(()=>{});
     document.querySelector('#authors-search').oninput = event => {query = event.target.value; paint();};
     document.querySelector('#authors-sort').onchange = event => {preferences.sort = event.target.value; persist(); paint();};
     document.querySelector('#authors-format').onchange = event => {preferences.format = event.target.value; persist(); paint();};
@@ -197,7 +231,10 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     if (result.profile.user_id !== ownerId()) throw Error(l('账号已切换，请重试', 'Account changed; retry'));
     const index = profiles.findIndex(p => p.id === result.profile.id);
     if (index >= 0) profiles[index] = result.profile; else profiles.push(result.profile);
-    await signPhotos(); loadedAt = Date.now(); return people().find(p => p.profile?.id === result.profile.id);
+    const path=result.profile.photo_path;
+    if(path)await cachePhotoURLs([path]).catch(()=>{});
+    loadedAt = Date.now();
+    return people().find(p => p.profile?.id === result.profile.id);
   }
   async function savePerson(person, extra = {}) {
     if (state.demo) throw Error(l('请登录后编辑作者资料', 'Sign in to edit authors'));
@@ -240,7 +277,8 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
         : l('本次没有取得新的可核实指标，请查看各项数据的来源和日期。','No new verifiable metrics were available. Check the source and date shown for each value.');
       toast(status);
     });
-    bindPhotoPreview(document.querySelector('#author-photo-preview'),()=>person);
+    bindPhotoPreview(detailPreview,()=>person);
+    hydratePhotos(detailPreview.parentElement).catch(()=>{});
     document.querySelector('#author-keywords').onclick = event => busy(event.currentTarget, async () => {const id = ownerId();const result = await api('author_keywords', {author_key: person.key});if(result.in_progress){toast(l('正在生成关键词，请稍候','Keywords are being generated'));return;}if (id !== ownerId()) return; const updated = await updateProfile(result);if (isCurrent()) go(routeFor(updated),{replace:location.hash.startsWith('#/author/')});toast(l('学者画像已保存', 'Researcher profile saved'));}); uiIcons();
   }
   function paintPhotoPreview(preview,person) {
@@ -252,6 +290,7 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     const d = modal(l('编辑作者信息', 'Edit author profile'), `<form id="author-edit-form">${photoPreview(person,'author-edit-photo-preview')}<details class="author-photo-menu"><summary>${l('照片设置', 'Photo options')}</summary><div class="author-photo-actions"><button type="button" id="author-photo-match">${l('一键匹配照片','Match photo')}</button><button type="button" id="author-photo-auto">${l('查看候选','Review candidates')}</button><button type="button" id="author-photo-manual">${l('选择照片', 'Choose photo')}</button></div></details><div class="author-edit-fields"><label>${l('名 / Given name', 'Given name')}<input name="first_name" maxlength="200" value="${e(person.first_name)}"></label><label>${l('姓 / Family name', 'Family name')}<input name="last_name" maxlength="200" value="${e(person.last_name)}"></label><label>${l('姓名格式', 'Name format')}<select name="name_format">${formatOptions(person.name_format, true)}</select></label><label>ORCID<input name="orcid" value="${e(person.orcid)}" placeholder="0000-0000-0000-0000"></label></div><label>${l('其他姓名写法（一行一个）', 'Other names (one per line)')}<textarea name="aliases" rows="5">${e(person.aliases.join('\n'))}</textarea></label><label>${l('机构', 'Institution')}<textarea name="institution" rows="2" maxlength="1500">${e(person.institution)}</textarea></label><label>${l('邮箱', 'Email')}<input name="email" type="email" value="${e(person.email)}"></label><label>${l('作者主页', 'Homepage')}<input name="profile_url" type="url" value="${e(person.profile_url)}"></label><label>Google Scholar<input name="scholar_url" type="url" value="${e(person.scholar_url||'')}" placeholder="https://scholar.google.com/citations?user=…"></label><label>ResearchGate<input name="researchgate_url" type="url" value="${e(person.researchgate_url||'')}" placeholder="https://www.researchgate.net/profile/…"></label><label>${l('学术关键词（一行一个，可填写 中文 | English）', 'Research keywords (one per line; Chinese | English)')}<textarea name="research_keywords" rows="5">${e(person.keywords.map(k => k.zh + (k.en ? ' | ' + k.en : '')).join('\n'))}</textarea></label><div class="actions"><button id="author-edit-match" type="button">${l('自动匹配信息','Match information')}</button><button class="primary" type="submit">${l('保存作者信息', 'Save profile')}</button></div></form>`, {wide: true});
     const preview=d.el.querySelector('#author-edit-photo-preview');
     bindPhotoPreview(preview,()=>person);
+    hydratePhotos(d.el).catch(()=>{});
     const updatePhotoPreview=updated=>{person=updated;paintPhotoPreview(preview,person);onPhotoUpdated?.(person);listPaint?.();};
     d.el.querySelector('#author-photo-match').onclick=event=>busy(event.currentTarget,async()=>{
       const id=ownerId();
@@ -311,10 +350,9 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     banner.querySelector('button').onclick=stop;
   }
   function stop(){pendingRequest=null;paused=true;if(maintenance)maintenance.stopped=true;clearTimeout(maintenanceTimer);clearTimeout(repaintTimer);paintMaintenance();}
-  async function mergeBackground(result){
+  function mergeBackground(result){
     if(result.profile?.user_id!==ownerId())return;
     const profile=result.profile,index=profiles.findIndex(p=>p.id===profile.id);if(index<0)profiles.push(profile);else if(!profile.updated_at||!profiles[index].updated_at||Date.parse(profile.updated_at)>=Date.parse(profiles[index].updated_at))profiles[index]=profile;
-    if(profile.photo_path&&!photos.has(profile.photo_path)){const signed=await cachedAuthorPhotos(db,ownerId(),[profile.photo_path]);if(profile.user_id===ownerId())for(const [path,url] of signed)photos.set(path,url);}
     clearTimeout(repaintTimer);repaintTimer=setTimeout(()=>{if(document.querySelector('#authors-results'))listPaint?.();else if(location.hash.startsWith('#/author/')&&!document.querySelector('.dialog-backdrop')&&!document.activeElement?.matches('input,textarea,select')){const key=decodeURIComponent(location.hash.slice('#/author/'.length));if(key==='profile:'+profile.id||profile.identity_keys?.includes(key))renderDetail(key,()=>location.hash==='#/author/'+encodeURIComponent(key)).catch(error=>toast(error.message));}},500);
   }
   async function startMaintenance({photosOnly=false,information=false,force=false,authorKeys=null}={}){
@@ -381,7 +419,7 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
               if(!person)break;
               const result=await api(actions[task.kind],{author_key:person.key,automatic:!force});
               if(id!==ownerId())return;
-              await mergeBackground(result);
+              mergeBackground(result);
               if(task.kind==='information'&&!result.skipped&&result.information_status==='updated'){
                 job.information++;
                 rescan=true;
@@ -430,5 +468,5 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     paused=false;
     scheduleAutomatic();
   });
-  return {async networkProfiles(){await load(false,{loadPhotos:false});return profiles;},renderList, renderDetail,mountPaperAuthors, scheduleAutomatic, stop,reset(){stop();clearAuthorPhotoCache(owner);clearAuthorPhotoCache(ownerId());photos.clear();owner='';paused=false;}};
+  return {async networkProfiles(){await load();return profiles;},renderList, renderDetail,mountPaperAuthors, scheduleAutomatic, stop,reset(){stop();clearAuthorPhotoCache(owner);clearAuthorPhotoCache(ownerId());photos.clear();owner='';paused=false;}};
 }

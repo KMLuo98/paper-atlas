@@ -62,6 +62,7 @@ test('author edit displays the signed photo without exposing an empty preview co
  f.context.cachedAuthorPhotos=async(_db,_owner,paths)=>new Map(paths.map(path=>[path,'https://example.edu/lu.jpg']));
  await f.ui.renderDetail('orcid:'+orcid);
  d.querySelector('#author-edit').onclick();
+ await new Promise(resolve=>setImmediate(resolve));
  const preview=d.querySelector('#author-edit-photo-preview');
  assert.equal(preview.hidden,false);
  assert.equal(preview.nextElementSibling.hidden,true);
@@ -103,8 +104,12 @@ test('bulk matching modal searches and scopes work to selected authors',async()=
 test('edit profile can explicitly match information without submitting the form',async()=>{
  const f=fixture();await f.ui.renderDetail('orcid:'+orcid);f.document.querySelector('#author-edit').onclick();const button=f.document.querySelector('#author-edit-match');assert.equal(button.type,'button');assert.equal(f.document.querySelectorAll('#author-edit-academic .author-academic-stats strong').length,4);await button.onclick({currentTarget:button});assert.equal(f.calls[0].action,'author_match_information');assert.equal(f.calls[0].body.automatic,false);assert(f.document.querySelector('#author-edit-form'));assert(f.document.querySelector('#author-edit-match-status').textContent.length>0);f.ui.stop();
 });
-test('analyzed papers automatically queue information before photos without opening the author directory',async()=>{
+test('analyzed papers queue author information without downloading portraits on the library homepage',async()=>{
  const f=fixture();
+ f.context.location.hash='#/library';
+ f.rows.push({id:'offscreen-profile',user_id:uid,identity_keys:['name:offscreen'],photo_path:uid+'/offscreen.jpg'});
+ let portraitRequests=0;
+ f.context.cachedAuthorPhotos=async(_db,_owner,paths)=>{portraitRequests+=paths.length;return new Map();};
  const count=action=>f.calls.filter(c=>c.action===action).length;
  f.ui.scheduleAutomatic();
  await new Promise(r=>setTimeout(r,1570));
@@ -121,6 +126,7 @@ test('analyzed papers automatically queue information before photos without open
  assert.deepEqual(f.calls.slice(initial).map(c=>[c.action,c.body.author_key]),[
   ['author_match_information','profile:saved'],['author_match_photo','profile:saved'],['author_keywords','profile:saved']
  ]);
+ assert.equal(portraitRequests,0);
  f.ui.stop();
 });
 

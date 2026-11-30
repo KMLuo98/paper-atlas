@@ -14,3 +14,16 @@ test('photo download failures reuse the signed URL instead of repeatedly fetchin
  const owner='fallback-owner',path=owner+'/a.jpg';let calls=0;const db={storage:{from:()=>({createSignedUrls:async()=>({data:[{path,signedUrl:'https://storage.example/a.jpg'}]})})}},options={fetcher:async()=>{calls++;throw Error('offline');}};
  assert.equal((await cachedAuthorPhotos(db,owner,[path],options)).get(path),'https://storage.example/a.jpg');await cachedAuthorPhotos(db,owner,[path],options);assert.equal(calls,1);clearAuthorPhotoCache(owner);
 });
+
+
+test('lazy avatars receive a reusable signed URL while the browser handles image loading',async()=>{
+ const owner='lazy-owner',path=owner+'/photo.jpg',photoURL='https://storage.example/photo.jpg';
+ let signs=0,downloads=0;
+ const db={storage:{from:()=>({createSignedUrls:async()=>{signs++;return {data:[{path,signedUrl:photoURL}]};}})}};
+ const options={download:false,fetcher:async()=>{downloads++;}};
+ assert.equal((await cachedAuthorPhotos(db,owner,[path],options)).get(path),photoURL);
+ assert.equal((await cachedAuthorPhotos(db,owner,[path],options)).get(path),photoURL);
+ assert.equal(signs,1);
+ assert.equal(downloads,0);
+ clearAuthorPhotoCache(owner);
+});
