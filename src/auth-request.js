@@ -31,9 +31,30 @@ export async function invokeWithSessionRetry(client, options) {
 
 export async function apiFailure(error) {
   let message = error.message;
-  try {const body = await error.context.json(); message = body.error || message;} catch {}
+  try {
+    const body = await error.context.json();
+    message = [body?.error,body?.message,message].find(value=>typeof value==='string'&&value);
+  } catch {}
   return Object.assign(new Error(message), {
     status: error.context?.status,
     retryAfter: Number(error.context?.headers?.get('Retry-After')) || 61
   });
+}
+
+
+export function authErrorMessage(error, language = 'zh') {
+  const english = language === 'en';
+  const message = typeof error?.message === 'string' ? error.message : '';
+  if (/\bexceed_egress_quota\b/i.test(message)) {
+    return english ? 'The cloud project has exceeded its data transfer quota. Sign-in is temporarily unavailable.'
+      : '云端项目已超出流量配额，登录暂时不可用。';
+  }
+  if (error?.status === 402) {
+    return english ? 'The cloud provider has temporarily restricted this project.'
+      : '云端服务商暂时限制了此项目。';
+  }
+  if (error?.code === 'invalid_credentials' || /invalid login/i.test(message)) {
+    return english ? 'Incorrect username, email or password' : '用户名、邮箱或密码不正确';
+  }
+  return message || (english ? 'Unable to complete the account operation.' : '账号操作暂时无法完成。');
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createAuthSessionStorage,invokeWithSessionRetry,apiFailure} from '../src/auth-request.js';
+import {createAuthSessionStorage,invokeWithSessionRetry,apiFailure,authErrorMessage} from '../src/auth-request.js';
 
 function storage(entries=[]) {
   const items = new Map(entries);
@@ -44,11 +44,26 @@ test('revoked refresh tokens require a new login instead of replaying AI', async
   const db=client(401,{}, {data:{session:null},error:new Error('revoked')});await assert.rejects(invokeWithSessionRetry(db,{body:{action:'analyze'}}),/重新登录/);assert.deepEqual(db.calls,['invoke','session','refresh']);
 });
 test('permission, rate limit and upstream errors do not repeat AI requests', async () => {
-  for(const status of [403,429,502,504]){const db=client(status);await invokeWithSessionRetry(db,{body:{action:'analyze'}});assert.deepEqual(db.calls,['invoke']);}
+  for(const status of [402,403,429,502,504]){const db=client(status);await invokeWithSessionRetry(db,{body:{action:'analyze'}});assert.deepEqual(db.calls,['invoke']);}
 });
 
 test('API errors preserve explicit rate-limit status and cooldown for the batch queue', async () => {
   const error=await apiFailure({message:'HTTP error',context:Response.json({error:'Please wait'},{status:429,headers:{'Retry-After':'17'}})});
   assert.equal(error.status,429);assert.equal(error.retryAfter,17);assert.equal(error.message,'Please wait');
   const unknown=await apiFailure({message:'Network failure'});assert.equal(unknown.status,undefined);assert.equal(unknown.message,'Network failure');
+});
+
+
+test('both login paths report the provider quota restriction instead of a credential error', async () => {
+  const message='Service for this project is restricted due to the following violations: exceed_egress_quota.';
+  const username=await apiFailure({message:'Edge Function returned a non-2xx status code',context:Response.json({message},{status:402})});
+  const email={message,status:402};
+  assert.equal(username.status,402);
+  assert.equal(username.message,message);
+  for (const error of [username,email]) {
+    assert.match(authErrorMessage(error),/流量配额/);
+    assert.match(authErrorMessage(error,'en'),/data transfer quota/);
+  }
+  assert.match(authErrorMessage({message:'Invalid login credentials',code:'invalid_credentials',status:400}),/密码不正确/);
+  assert.match(authErrorMessage({status:402,message:'Payment Required'}),/暂时限制/);
 });

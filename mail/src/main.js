@@ -1,5 +1,5 @@
 import {readStartup,saveStartup,clearStartup} from './startup-cache.js';
-import {installMailLanguage,languageControlHTML} from './mail-language.js';
+import {installMailLanguage,languageControlHTML,getMailLanguage} from './mail-language.js';
 import {configureManuscripts,loadAcademic,academicEnabled,academicSettingsHTML,manuscriptsHTML,checkAcademicDaily} from './manuscripts.js';
 import {mountMailAdmin} from './mail-admin.js';
 import {plainTextMailHTML} from './plain-mail.js';
@@ -36,6 +36,7 @@ import DOMPurify from 'dompurify';
 import {largerEmailFonts} from './typography.js';
 import {CATEGORY_ICONS,CATEGORY_COLORS,categoryIcon,moveCategory} from '../../supabase/functions/mail-api/category-options.js';
 import {db,api,login,register} from './cloud.js';
+import {authErrorMessage} from '../../src/auth-request.js';
 import {esc,initials,fmtDate,bytes,fuzzy,exportCSV,mboxEntry,countRows} from './core.js';
 const $=(q,root=document)=>root.querySelector(q),$$=(q,root=document)=>[...root.querySelectorAll(q)];
 const I=(name,size=19)=>`<i data-lucide="${name}" style="width:${size}px;height:${size}px" aria-hidden="true"></i>`;
@@ -624,7 +625,7 @@ document.addEventListener('submit',async event=>{event.preventDefault();const f=
  if(formId==='export-form')await doExport(f);
  if(formId==='reset-password-form'){if(data.next!==data.confirm)throw Error('两次新密码不一致');const {error:e}=await db.auth.updateUser({password:data.next});if(e)throw e;closeModal();S.passwordRecovery=false;history.replaceState(history.state,'',location.pathname);toast('密码已更新');}
  if(formId==='password-form'){if(data.next!==data.confirm)throw Error('两次新密码不一致');const auth=await db.auth.signInWithPassword({email:S.user.email,password:data.current});if(auth.error)throw Error('当前密码不正确');const {error:e}=await db.auth.updateUser({password:data.next});if(e)throw e;closeModal();toast('密码已更新');}
- }catch(e){if(err?.isConnected)err.textContent=e.message;else error(e);}finally{S.authBusy=false;if(button?.isConnected){button.disabled=false;button.innerHTML=buttonHTML;}}});
+ }catch(e){if(err?.isConnected)err.textContent=formId==='auth-form'?authErrorMessage(e,getMailLanguage()):e.message;else error(e);}finally{S.authBusy=false;if(button?.isConnected){button.disabled=false;button.innerHTML=buttonHTML;}}});
 function preserveInterruptedDraft(){
  if(S.view==='compose'&&S.compose&&!S.sending)checkpointDraft(S.user?.id,composeData());
 }
