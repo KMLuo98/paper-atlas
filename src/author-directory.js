@@ -24,25 +24,24 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
   let owner = '', profiles = [], photos = new Map(), loadedAt = 0, loading = null, revision = 0;
   let maintenance=null, maintenanceTimer=null, repaintTimer=null, rescan=false, paused=false, listPaint=null, pendingRequest=null;
   const newPaperIds=new Set();
-  let mergeMode=false, mergeSource='';
+  let mergeMode=false, mergeSource='', listPhotoObserver=null;
   let preferences = {view: 'cards', sort: 'name', format: 'given_family'}, query = '';
   let directoryStamp='',directoryRows=[],affiliationCache=new WeakMap();
   const ownerId = () => state.user?.id || 'demo';
   function switchOwner() {
     if (owner === ownerId()) return;
-    clearAuthorPhotoCache(owner);if(maintenance)maintenance.stopped=true;maintenance=null;paused=false;pendingRequest=null;rescan=false;newPaperIds.clear();owner = ownerId(); profiles = []; photos.clear(); loadedAt = 0; loading = null; query = '';directoryStamp='';directoryRows=[];affiliationCache=new WeakMap();
+    clearAuthorPhotoCache(owner,{forget:true});stopWatchingPhotos();if(maintenance)maintenance.stopped=true;maintenance=null;paused=false;pendingRequest=null;rescan=false;newPaperIds.clear();owner = ownerId(); profiles = []; photos.clear(); loadedAt = 0; loading = null; query = '';directoryStamp='';directoryRows=[];affiliationCache=new WeakMap();
     try {preferences = {...{view: 'cards', sort: 'name', format: 'given_family'}, ...JSON.parse(localStorage.getItem('pa-author-view-' + owner) || '{}')};} catch {}
   }
   function persist() {try {localStorage.setItem('pa-author-view-' + owner, JSON.stringify(preferences));} catch {}}
   async function cachePhotoURLs(paths) {
     if(!paths.length)return;
     const id=owner;
-    const urls=await cachedAuthorPhotos(db,id,paths,{download:false});
+    const urls=await cachedAuthorPhotos(db,id,paths);
     if(id===ownerId())for(const [path,url] of urls)photos.set(path,url);
   }
 
-  async function hydratePhotos(root) {
-    const nodes=[...root.querySelectorAll('[data-author-photo]')];
+  async function hydratePhotos(root,nodes=[...root.querySelectorAll('[data-author-photo]')]) {
     const id=owner;
     await cachePhotoURLs(nodes.map(node=>node.dataset.authorPhoto).filter(Boolean));
     if(id!==ownerId()||!root.isConnected)return;
@@ -52,11 +51,33 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
       const img=node.querySelector('img');
       if(!img)node.innerHTML='<img src="'+e(url)+'" alt="" loading="lazy" referrerpolicy="no-referrer">';
       else if(img.getAttribute('src')!==url){
-        delete img.dataset.failed;
         img.src=url;
       }
     }
     for(const preview of root.querySelectorAll('[data-author-photo-preview]'))syncPhotoPreview(preview);
+  }
+
+  function stopWatchingPhotos() {
+    listPhotoObserver?.disconnect();
+    listPhotoObserver=null;
+  }
+
+  function watchListPhotos(root) {
+    stopWatchingPhotos();
+    if (typeof IntersectionObserver !== 'function') {
+      hydratePhotos(root).catch(()=>{});
+      return;
+    }
+    const observer=new IntersectionObserver(entries=>{
+      if (!root.isConnected) {observer.disconnect();return;}
+      const visible=entries.filter(entry=>entry.isIntersecting).map(entry=>entry.target);
+      visible.forEach(node=>observer.unobserve(node));
+      if(visible.length)hydratePhotos(root,visible).catch(()=>{});
+    },{rootMargin:'120px'});
+    listPhotoObserver=observer;
+    for (const node of root.querySelectorAll('[data-author-photo]')){
+      if(node.dataset.authorPhoto&&!node.querySelector('img'))observer.observe(node);
+    }
   }
 
   async function load(force = false) {
@@ -96,19 +117,32 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     return `<span class="author-avatar ${large ? 'large' : ''}" data-author-photo="${e(person.photo_path||'')}">${url ? `<img src="${e(url)}" alt="${e(nameOf(person))}" loading="lazy" referrerpolicy="no-referrer">` : e(initialsOf(person))}</span>`;
   }
   function photoPreview(person,id) {
-    const hasPhoto=photos.has(person.photo_path);
+    const hasPhoto=!!person.photo_path;
     return `<button type="button" class="author-photo-preview" id="${id}" data-author-photo-preview aria-label="${l('查看作者照片','View author photo')}" ${hasPhoto?'':'hidden'}>${person.photo_path?photo(person,true):''}</button><span class="author-avatar large author-photo-placeholder" aria-hidden="true" ${hasPhoto?'hidden':''}>${e(initialsOf(person))}</span>`;
   }
   function bindPhotoPreview(preview,getPerson) {
-    preview.onclick=()=>{const person=getPerson(),url=photos.get(person.photo_path);if(url)modal(l('作者照片','Author photo'),`<img class="author-photo-full" src="${e(url)}" alt="${e(nameOf(person))}">`,{wide:true});};
+    preview.onclick=async()=>{
+      const person=getPerson(),id=ownerId(),path=person.photo_path;
+      if(!path)return;
+      const dialog=modal(l('作者照片','Author photo'),'<div data-avatar-original role="status">'+l('正在加载大图…','Loading full image…')+'</div>',{wide:true});
+      const result=await cachedAuthorPhotos(db,id,[path],{variant:'original'});
+      if(id!==ownerId()||!dialog.el.isConnected)return;
+      const target=dialog.el.querySelector('[data-avatar-original]'),url=result.get(path);
+      if(url)target.innerHTML='<img class="author-photo-full" src="'+e(url)+'" alt="'+e(nameOf(person))+'">';
+      else target.textContent=l('大图暂时无法读取。','The full image is currently unavailable.');
+    };
     syncPhotoPreview(preview);
   }
   function syncPhotoPreview(preview) {
-    const image=preview.querySelector('img');
+    const portrait=preview.querySelector('[data-author-photo]');
     const placeholder=preview.nextElementSibling;
-    const showPhoto=visible=>{preview.hidden=!visible;placeholder.hidden=visible;};
-    showPhoto(!!image&&!image.dataset.failed);
-    if(image)image.onerror=()=>{image.dataset.failed='true';if(preview.contains(image))showPhoto(false);};
+    const hasPhoto=!!portrait?.dataset.authorPhoto;
+    preview.hidden=!hasPhoto;
+    placeholder.hidden=hasPhoto;
+    const image=portrait?.querySelector('img');
+    if(image)image.onerror=()=>{
+      if(portrait.contains(image))portrait.textContent=placeholder.textContent;
+    };
   }
   function academicStats(person){const best=person.academic_metrics?.best||{};return '<div class="author-academic-stats">'+[['publications',l('公开论文数','Public papers')],['citations',l('引用数','Citations')],['h_index','h-index'],['i10_index','i10-index']].map(([key,label])=>{const m=best[key],value=Number.isSafeInteger(m?.value)?m.value:'—',source=m?({scholar:'Google Scholar',researchgate:'ResearchGate',orcid:'ORCID'}[m.provider]||m.provider)+(m.method==='indexed_snippet'||m.method==='public_snapshot'?' · '+l('检索摘录','Search excerpt'):'')+' · '+(m.checked_at||'').slice(0,10):'',url=safeURL(m?.url);return '<div><span>'+label+'</span><strong>'+e(value)+'</strong>'+(url?'<a href="'+e(url)+'" target="_blank" rel="noopener" title="'+e(source)+'">'+e(source)+'</a>':'')+'</div>';}).join('')+'</div>';}
   function formatOptions(value, allowDefault = false) {return `${allowDefault ? `<option value="default" ${value === 'default' ? 'selected' : ''}>${l('跟随作者库设置', 'Use directory setting')}</option>` : ''}${formats().map(([id, label]) => `<option value="${id}" ${value === id ? 'selected' : ''}>${label}</option>`).join('')}`;}
@@ -149,10 +183,10 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
       mergeSource='';
       root.innerHTML=cards(people());
       bindIndex();bindCardActions();
-      hydratePhotos(root).catch(()=>{});
+      watchListPhotos(root);
     };
     listPaint=paint;bindIndex();bindCardActions();
-    hydratePhotos(document.querySelector('#authors-results')).catch(()=>{});
+    watchListPhotos(document.querySelector('#authors-results'));
     document.querySelector('#authors-search').oninput = event => {query = event.target.value; paint();};
     document.querySelector('#authors-sort').onchange = event => {preferences.sort = event.target.value; persist(); paint();};
     document.querySelector('#authors-format').onchange = event => {preferences.format = event.target.value; persist(); paint();};
@@ -468,5 +502,5 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     paused=false;
     scheduleAutomatic();
   });
-  return {async networkProfiles(){await load();return profiles;},renderList, renderDetail,mountPaperAuthors, scheduleAutomatic, stop,reset(){stop();clearAuthorPhotoCache(owner);clearAuthorPhotoCache(ownerId());photos.clear();owner='';paused=false;}};
+  return {async networkProfiles(){await load();return profiles;},renderList, renderDetail,mountPaperAuthors, scheduleAutomatic, stop,stopWatchingPhotos,reset(){stop();stopWatchingPhotos();for(const id of new Set([owner,ownerId()]))clearAuthorPhotoCache(id,{forget:true});photos.clear();owner='';paused=false;}};
 }

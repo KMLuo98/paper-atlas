@@ -3,6 +3,8 @@ import {getLanguage} from './i18n.js';
 import {db, api,ensureStorageSpace} from './cloud.js';
 import {escapeHTML as e} from './core.js';
 import {passwordError} from '../supabase/functions/_shared/password.js';
+import {avatarThumbnailPath} from '../supabase/functions/_shared/avatar-files.js';
+import {cachedAuthorPhotos,cacheUploadedAuthorPhoto} from './author-photo-cache.js';
 
 export function renderProfile({state, shell, icon, busy, modal, toast, refresh, render, go}) {
   shell('个人设置', `<div class="content"><div class="eyebrow">YOUR PERSONAL SPACE</div><h1 class="page-title">个人设置.</h1><p class="subtitle">管理你的头像、个人资料与账户。</p><section class="settings-card"><div class="actions"><button id="open-profile-details" type="button">${icon('users-round')} 头像与资料</button><button id="open-password" type="button">${icon('key-round')} 修改密码</button></div></section><section class="settings-card danger-zone"><h3>注销账户</h3><p>注销将永久删除你的账户、头像、全部论文（含回收站）、分析结果和 API 令牌，无法恢复。请先下载需要保留的论文和引用。</p><button id="delete-account" class="danger">注销我的账户</button></section></div>`);
@@ -26,7 +28,18 @@ export function renderProfile({state, shell, icon, busy, modal, toast, refresh, 
   };
   const requireUser = () => {if (state.demo) throw new Error('请登录后管理个人资料，演示模式不会修改真实账户');};
   document.querySelector('#open-profile-details').onclick = () => {
-    const dialog=modal('头像与资料',`<div class="profile-preview"><div class="avatar large-avatar">${state.avatarURL ? `<img src="${e(state.avatarURL)}" alt="当前头像">` : e((state.profile?.display_name || state.profile?.username || 'DE').slice(0, 2))}</div><div><button id="choose-avatar">${icon('cloud-upload')} 上传头像</button><button id="remove-avatar" class="text-button">移除头像</button><p>JPG、PNG 或 WebP，最大 5 MB。</p></div></div><input id="avatar-file" type="file" accept="image/png,image/jpeg,image/webp" hidden><form id="profile-form"><label>显示名称<input name="display_name" maxlength="60" value="${e(state.profile?.display_name || '')}" placeholder="你的名字或昵称"></label><label>用户名<input value="${e(state.profile?.username || 'demo')}" readonly></label><label>邮箱<input value="${e(state.user?.email || '演示模式')}" readonly></label><button type="submit" class="primary">保存资料</button></form>`);
+    const dialog=modal('头像与资料',`<div class="profile-preview"><div class="avatar large-avatar">${state.avatarURL ? `<img src="${e(state.avatarURL)}" alt="当前头像">` : e((state.profile?.display_name || state.profile?.username || 'DE').slice(0, 2))}</div><div>${state.profile?.avatar_path?'<button id="view-avatar-original" type="button">'+(english?'View full image':'查看大图')+'</button>':''}<button id="choose-avatar">${icon('cloud-upload')} 上传头像</button><button id="remove-avatar" class="text-button">移除头像</button><p>JPG、PNG 或 WebP，最大 5 MB。</p></div></div><input id="avatar-file" type="file" accept="image/png,image/jpeg,image/webp" hidden><form id="profile-form"><label>显示名称<input name="display_name" maxlength="60" value="${e(state.profile?.display_name || '')}" placeholder="你的名字或昵称"></label><label>用户名<input value="${e(state.profile?.username || 'demo')}" readonly></label><label>邮箱<input value="${e(state.user?.email || '演示模式')}" readonly></label><button type="submit" class="primary">保存资料</button></form>`);
+    const viewOriginal=dialog.el.querySelector('#view-avatar-original');
+    if(viewOriginal)viewOriginal.onclick=async()=>{
+      const id=state.user?.id,path=state.profile?.avatar_path;
+      if(!id||!path)return;
+      const preview=modal(english?'Profile photo':'个人头像','<div data-avatar-original role="status">'+(english?'Loading full image…':'正在加载大图…')+'</div>',{wide:true});
+      const originals=await cachedAuthorPhotos(db,id,[path],{variant:'original'});
+      if(state.user?.id!==id||!preview.el.isConnected)return;
+      const target=preview.el.querySelector('[data-avatar-original]'),url=originals.get(path);
+      if(url)target.innerHTML='<img class="author-photo-full" src="'+e(url)+'" alt="'+(english?'Profile photo':'个人头像')+'">';
+      else target.textContent=english?'The full image is currently unavailable.':'大图暂时无法读取。';
+    };
     dialog.el.querySelector('#choose-avatar').onclick = () => {
       if (state.demo) {toast('请登录后设置头像'); return;}
       dialog.el.querySelector('#avatar-file').click();
@@ -44,13 +57,14 @@ export function renderProfile({state, shell, icon, busy, modal, toast, refresh, 
       await ensureStorageSpace(image.size);const {error} = await db.storage.from('avatars').upload(path, image, {contentType: 'image/webp', upsert: false}); if (error) throw error;
       const updated = await db.from('profiles').update({avatar_path: path}).eq('id', state.user.id).select().single();
       if (updated.error) {await db.storage.from('avatars').remove([path]); throw updated.error;}
-      if (oldPath) await db.storage.from('avatars').remove([oldPath]);
+      cacheUploadedAuthorPhoto(state.user.id,path,image);
+      if (oldPath) await db.storage.from('avatars').remove([oldPath,avatarThumbnailPath(oldPath)]);
       await refresh(); dialog.close(); render(); toast('头像已保存到云端');
     });
     dialog.el.querySelector('#remove-avatar').onclick = event => busy(event.currentTarget, async () => {
       requireUser(); const path = state.profile?.avatar_path; if (!path) return;
       const {error} = await db.from('profiles').update({avatar_path: null}).eq('id', state.user.id); if (error) throw error;
-      await db.storage.from('avatars').remove([path]); await refresh(); dialog.close(); render(); toast('头像已移除');
+      await db.storage.from('avatars').remove([path,avatarThumbnailPath(path)]); await refresh(); dialog.close(); render(); toast('头像已移除');
     });
     dialog.el.querySelector('#profile-form').onsubmit = event => {
       event.preventDefault(); const form = event.currentTarget;

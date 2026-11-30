@@ -59,7 +59,11 @@ test('reader authors link to their profiles and show real cached photos without 
 test('author edit displays the signed photo without exposing an empty preview control',async()=>{
  const f=fixture(),d=f.document;
  f.rows.push({id:'lu-profile',user_id:uid,identity_keys:['orcid:'+orcid],first_name:'Jun-an',last_name:'Lu',orcid,photo_path:uid+'/lu.jpg'});
- f.context.cachedAuthorPhotos=async(_db,_owner,paths)=>new Map(paths.map(path=>[path,'https://example.edu/lu.jpg']));
+ const requested=[];
+ f.context.cachedAuthorPhotos=async(_db,_owner,paths,options)=>{
+  requested.push(options?.variant||'thumbnail');
+  return new Map(paths.map(path=>[path,options?.variant==='original'?'https://example.edu/full.jpg':'https://example.edu/lu.jpg']));
+ };
  await f.ui.renderDetail('orcid:'+orcid);
  d.querySelector('#author-edit').onclick();
  await new Promise(resolve=>setImmediate(resolve));
@@ -67,7 +71,14 @@ test('author edit displays the signed photo without exposing an empty preview co
  assert.equal(preview.hidden,false);
  assert.equal(preview.nextElementSibling.hidden,true);
  assert.equal(preview.querySelector('img').getAttribute('src'),'https://example.edu/lu.jpg');
- preview.querySelector('img').onerror();assert.equal(preview.hidden,true);assert.equal(preview.nextElementSibling.hidden,false);
+ assert(requested.length>0&&requested.every(kind=>kind==='thumbnail'));
+ await preview.onclick();
+ assert.equal(requested.at(-1),'original');
+ assert.equal(d.querySelector('[data-avatar-original] img').getAttribute('src'),'https://example.edu/full.jpg');
+ preview.querySelector('img').onerror();
+ assert.equal(preview.hidden,false);
+ assert.equal(preview.querySelector('img'),null);
+ assert.equal(preview.querySelector('[data-author-photo]').textContent,'JL');
  const empty=fixture();await empty.ui.renderDetail('orcid:'+orcid);
  empty.document.querySelector('#author-edit').onclick();
  const missing=empty.document.querySelector('#author-edit-photo-preview');

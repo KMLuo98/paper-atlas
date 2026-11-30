@@ -13,3 +13,7 @@ verify_jwt = false
 [functions.scheduled-mail]
 # The handler verifies user JWTs or the private cron token itself.
 verify_jwt = false
+
+[functions.avatar-thumbnails]
+# Restrict each request to avatars owned by the authenticated user.
+verify_jwt = false

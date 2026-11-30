@@ -1,29 +1,74 @@
-import test from 'node:test';import assert from 'node:assert/strict';
+import test from 'node:test';
+import assert from 'node:assert/strict';
 import {cachedAuthorPhotos,clearAuthorPhotoCache} from '../src/author-photo-cache.js';
-test('author photos reuse signed URLs and downloaded blobs across views and concurrent requests',async()=>{
- const owner='cache-owner',path=owner+'/a.jpg';clearAuthorPhotoCache(owner);let signs=0,downloads=0;
- const db={storage:{from:()=>({createSignedUrls:async paths=>{signs++;return {data:paths.map(path=>({path,signedUrl:'https://storage.example/'+path}))};}})}};
- const options={fetcher:async()=>{downloads++;return new Response(new Uint8Array(500),{headers:{'Content-Type':'image/jpeg'}});}};
- const [a,b]=await Promise.all([cachedAuthorPhotos(db,owner,[path],options),cachedAuthorPhotos(db,owner,[path],options)]);assert.match(a.get(path),/^blob:/);assert.equal(a.get(path),b.get(path));
- const next=await cachedAuthorPhotos(db,owner,[path],options);assert.equal(next.get(path),a.get(path));assert.equal(signs,1);assert.equal(downloads,1);
- await cachedAuthorPhotos(db,owner,[path,owner+'/new.jpg'],options);assert.equal(signs,2);assert.equal(downloads,2);
- assert.equal((await cachedAuthorPhotos(db,'other',[path],options)).size,0);
- clearAuthorPhotoCache(owner);const renewed=await cachedAuthorPhotos(db,owner,[path],options);assert.notEqual(renewed.get(path),a.get(path));assert.equal(signs,3);clearAuthorPhotoCache(owner);clearAuthorPhotoCache('other');
-});
-test('photo download failures reuse the signed URL instead of repeatedly fetching on view switches',async()=>{
- const owner='fallback-owner',path=owner+'/a.jpg';let calls=0;const db={storage:{from:()=>({createSignedUrls:async()=>({data:[{path,signedUrl:'https://storage.example/a.jpg'}]})})}},options={fetcher:async()=>{calls++;throw Error('offline');}};
- assert.equal((await cachedAuthorPhotos(db,owner,[path],options)).get(path),'https://storage.example/a.jpg');await cachedAuthorPhotos(db,owner,[path],options);assert.equal(calls,1);clearAuthorPhotoCache(owner);
+
+function fixture(){
+  const stores=new Map(),requests=[],fetches=[];
+  const storage={
+    async open(name){
+      if(!stores.has(name))stores.set(name,new Map());
+      const rows=stores.get(name);
+      return {async match(key){return rows.get(key)?.clone();},async put(key,response){rows.set(key,response.clone());}};
+    },
+    async delete(name){return stores.delete(name);}
+  };
+  const db={
+    functions:{async invoke(name,{body:{paths}}){
+      assert.equal(name,'avatar-thumbnails');
+      requests.push(['thumbnail',paths]);
+      return {data:{thumbnails:paths.map(path=>({path,url:'https://storage.example/thumb-v1/'+path}))}};
+    }},
+    storage:{from(bucket){
+      assert.equal(bucket,'avatars');
+      return {async createSignedUrls(paths){
+        requests.push(['original',paths]);
+        return {data:paths.map(path=>({path,signedUrl:'https://storage.example/'+path}))};
+      }};
+    }}
+  };
+  const fetcher=async url=>{
+    fetches.push(url);
+    return new Response(new Uint8Array(url.includes('/thumb-v1/')?700:70000),{headers:{'Content-Type':'image/jpeg'}});
+  };
+  return {db,storage,fetcher,requests,fetches};
+}
+
+test('a thumbnail is shared by concurrent views and survives recreating the in-memory cache', async()=>{
+  const {db,storage,fetcher,requests,fetches}=fixture(),owner='cache-owner',path=owner+'/a.jpg',options={storage,fetcher};
+  const [first,other]=await Promise.all([cachedAuthorPhotos(db,owner,[path],options),cachedAuthorPhotos(db,owner,[path],options)]);
+  assert.match(first.get(path),/^blob:/);
+  assert.equal(first.get(path),other.get(path));
+  assert.deepEqual(requests,[['thumbnail',[path]]]);
+  assert.equal(fetches.length,1);
+  clearAuthorPhotoCache(owner);
+  const reopened=await cachedAuthorPhotos(db,owner,[path],options);
+  assert.match(reopened.get(path),/^blob:/);
+  assert.equal(fetches.length,1);
+  assert.equal(requests.length,1);
+  assert.equal((await cachedAuthorPhotos(db,'other',[path],options)).size,0);
+  clearAuthorPhotoCache(owner);clearAuthorPhotoCache('other');
 });
 
+test('full-size avatar data has its own cache and is only requested as an original', async()=>{
+  const {db,storage,fetcher,requests,fetches}=fixture(),owner='size-owner',path=owner+'/a.webp',options={storage,fetcher};
+  const small=await cachedAuthorPhotos(db,owner,[path],options);
+  assert.match(small.get(path),/^blob:/);
+  assert.deepEqual(requests,[['thumbnail',[path]]]);
+  const full=await cachedAuthorPhotos(db,owner,[path],{...options,variant:'original'});
+  assert.match(full.get(path),/^blob:/);
+  assert.notEqual(small.get(path),full.get(path));
+  assert.deepEqual(requests,[['thumbnail',[path]],['original',[path]]]);
+  clearAuthorPhotoCache(owner);
+  await cachedAuthorPhotos(db,owner,[path],{...options,variant:'original'});
+  await cachedAuthorPhotos(db,owner,[path],options);
+  assert.equal(fetches.length,2);
+  clearAuthorPhotoCache(owner);
+});
 
-test('lazy avatars receive a reusable signed URL while the browser handles image loading',async()=>{
- const owner='lazy-owner',path=owner+'/photo.jpg',photoURL='https://storage.example/photo.jpg';
- let signs=0,downloads=0;
- const db={storage:{from:()=>({createSignedUrls:async()=>{signs++;return {data:[{path,signedUrl:photoURL}]};}})}};
- const options={download:false,fetcher:async()=>{downloads++;}};
- assert.equal((await cachedAuthorPhotos(db,owner,[path],options)).get(path),photoURL);
- assert.equal((await cachedAuthorPhotos(db,owner,[path],options)).get(path),photoURL);
- assert.equal(signs,1);
- assert.equal(downloads,0);
- clearAuthorPhotoCache(owner);
+test('an unavailable thumbnail leaves the placeholder without requesting a full-size file', async()=>{
+  const {db,storage,fetcher}=fixture(),owner='missing-thumb',path=owner+'/a.jpg';
+  db.functions.invoke=async()=>({data:{thumbnails:[]}});
+  db.storage.from=()=>assert.fail('A small avatar must not request the original');
+  assert.equal((await cachedAuthorPhotos(db,owner,[path],{storage,fetcher})).size,0);
+  clearAuthorPhotoCache(owner);
 });
