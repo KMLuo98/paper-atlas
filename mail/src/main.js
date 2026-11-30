@@ -1,3 +1,4 @@
+import {installAvatarThumbnails} from './avatar-thumbnails.js';
 import {readStartup,saveStartup,clearStartup} from './startup-cache.js';
 import {installMailLanguage,languageControlHTML,getMailLanguage} from './mail-language.js';
 import {configureManuscripts,loadAcademic,academicEnabled,academicSettingsHTML,manuscriptsHTML,checkAcademicDaily} from './manuscripts.js';
@@ -134,7 +135,7 @@ async function restoreMailHistory(event){
  }catch(e){history.go(historyDepth-target);error(e);}
 }
 
-function iconsNow(){prepareMailAppearance(I);createIcons({icons});mountCorrespondence(api);prepareResponsiveUI();}
+function iconsNow(){installAvatarThumbnails(api);prepareMailAppearance(I);createIcons({icons});mountCorrespondence(api);prepareResponsiveUI();}
 function toast(message,error=false){const n=document.createElement('div');n.className='toast'+(error?' error':'');n.textContent=message;$('#toasts').append(n);setTimeout(()=>n.remove(),error?11000:5500);}
 function error(e){toast(e.message||String(e),true);}
 function download(content,name,type='text/plain;charset=utf-8'){const blob=content instanceof Blob?content:new Blob([content],{type});const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);}
@@ -145,7 +146,7 @@ const cache=()=>listCache||(listCache=new MailListCache(sessionStorage,'mail-lis
 const help=text=>`<span class="help-tip" tabindex="0" role="note" aria-label="${esc(text)}">?<span>${esc(text)}</span></span>`;
 const account=id=>S.accounts.find(x=>x.id===id),category=id=>S.categories.find(x=>x.id===id),contact=email=>S.contacts.find(x=>contactEmails(x).includes(String(email).toLowerCase()));
 const badge=a=>a?`<span class="account-badge" style="--tag:${esc(a.color)}"><span></span>${esc(a.label)}</span>`:'—';
-function avatar(c,email='',large=false){return `<span ${c?.photo_url?`role="button" tabindex="0" data-action="zoom-avatar" data-id="${c.id}" aria-label="查看头像原图"`:''} class="avatar ${large?'large':''} ${c?.photo_source==='auto'&&c.photo_lookup_reason?.includes('标志')?'brand-avatar':''}">${c?.photo_url?`<img src="${esc(c.photo_url)}" alt="${esc(c.name||email)}">`:esc(initials(c?.name||email))}</span>`;}
+function avatar(c,email='',large=false){const source=c?.photo_path||c?.avatar_path,photo=c?.photo_url;return `<span ${photo||source?`role="button" tabindex="0" data-action="zoom-avatar" data-id="${c.id}" aria-label="查看头像原图"`:''} ${source?`data-avatar-id="${esc(c.id)}" data-avatar-source="${esc(source)}" data-avatar-name="${esc(c.name||email)}"`:''} class="avatar ${large?'large':''} ${c?.photo_source==='auto'&&c.photo_lookup_reason?.includes('标志')?'brand-avatar':''}">${photo&&!source?`<img src="${esc(photo)}" alt="${esc(c.name||email)}">`:esc(initials(c?.name||email))}</span>`;}
 const listViews=['inbox','sent','archive','trash','spam','custom','drafts'];
 const folderLabels={inbox:'收件箱',sent:'已发送',drafts:'草稿箱',archive:'归档',trash:'垃圾箱',spam:'垃圾邮件',custom:'原邮箱文件夹'};
 function draftScheduleBadge(message){
@@ -537,7 +538,7 @@ async function handleAction(action,el){const id=el?.dataset.id;switch(action){
  case 'remove-self-photo':S.settingsDirty=true;S.selfPhoto=null;S.selfPhotoRemove=true;$('#self-photo-preview').innerHTML=avatar(null,'',true);toast('保存个人资料后移除头像');break;
  case 'match-contact-info':await matchContactInfo();break;
  case 'choose-photo':openPhotoInput({overlay,close:closeModal,onAutoMatch:()=>reviewPhotos(),onError:error,onChoose:chooseContactPhoto});break;
- case 'zoom-avatar':{const c=id==='self'?{...S.profile,name:S.profile?.display_name}:S.contacts.find(c=>c.id===id);if(c?.photo_url)overlay('头像原图',`<div class="avatar-lightbox"><img src="${esc(c.photo_url)}" alt="${esc(c.name||c.email)}"></div>`);break;}
+ case 'zoom-avatar':{const c=id==='self'?{...S.profile,name:S.profile?.display_name}:S.contacts.find(c=>c.id===id)||contactTrashView?.rows.find(c=>c.id===id);if(!c)break;const job={};S.avatarPreview=job;overlay('头像原图','<div class="avatar-lightbox" id="avatar-original-image"><p class="muted">正在读取原图…</p></div>');const result=await api('avatar_original',{id});const root=$('#avatar-original-image');if(S.avatarPreview===job&&root)root.innerHTML='<img src="'+esc(result.url||c.photo_url)+'" alt="'+esc(c.name||c.email)+'">';break;}
  case 'contact-layout':S.contactLayout=el.dataset.layout==='list'?'list':'grid';localStorage.setItem('mail-contact-layout',S.contactLayout);render();break;
  case 'contact-letter':{const row=$$('[data-contact-card]').find(n=>n.dataset.letter===el.dataset.letter);row?.scrollIntoView({behavior:'smooth',block:'start'});break;}
  case 'merge-mode':S.mergeMode=!S.mergeMode;render();break;

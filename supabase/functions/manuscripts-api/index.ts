@@ -1,3 +1,4 @@
+import {conditionalAcademic} from '../mail-api/response-cache.js';
 import {createClient} from 'npm:@supabase/supabase-js@2.117.3';
 import {parseHTML} from 'npm:linkedom@0.18.13';
 import {STATUSES,text,candidateMail,ruleExtract,unknownMailRetries,MAIL_EXTRACTION_VERSION,publisherOf,normalizeStatus,safeStatusURL,safeLink,apsURL,manuscriptKey,applyObservation,rawStatistics,statistics,publisherForJournal,reconcileManuscripts,recordMetrics,extractReviewMetrics,POST_ACCEPTED,canonicalJournal,applyPublisherMetadata,applyPublisherStatus,resolveManuscriptStatus,bulkManuscriptAction,automaticTrackingLink,trackingLinkFromText,canonicalNumber,resetJournalStatistics,deleteJournalStatistics,cleanManuscriptNumber,findManuscript,MANUSCRIPT_IDENTITY_VERSION} from './core.js';
@@ -233,14 +234,17 @@ Deno.serve(async request=>{
   if(!limit)throw new RequestError(429,'操作过于频繁，请稍后重试');
   const input=await request.text();if(input.length>60000)throw new RequestError(413,'提交内容过大');
   const b=JSON.parse(input),action=b.action;
-  if(action==='get')return json(view(await upgradeWorkspace(user)));
+  if(action==='get'){
+   if(Number.isSafeInteger(b.cache_version)&&b.cache_identity_version===MANUSCRIPT_IDENTITY_VERSION){const metadata=await checked(service.from(table).select('version').eq('user_id',user).maybeSingle());if(metadata?.version===b.cache_version)return json({not_modified:true,version:metadata.version});}
+   return json(conditionalAcademic(view(await upgradeWorkspace(user)),b.cache_version));
+  }
   if(action==='toggle')return json(view(await mutate(user,row=>({...row,enabled:b.enabled===true}))));
   const current=await workspace(user);if(!current.enabled)throw new RequestError(400,'请先开启学术版');
   if(action==='resolve_link'){
    const value=Object.fromEntries(['publisher','journal','number','lookup_author'].map(field=>[field,text(b[field],200)]));
    return json({tracking_url:await resolveTracking(value,user,current.data)});
   }
-  if(action==='refresh')return json(await refresh(user,b.start===true,b.daily===true));
+  if(action==='refresh')return json(conditionalAcademic(await refresh(user,b.start===true,b.daily===true),b.cache_version));
   if(action==='save'){
    const id=b.id||crypto.randomUUID(),fields=['publisher','journal','title','authors','number','status','tracking_url','lookup_author'];
    const value=Object.fromEntries(fields.map(field=>[field,text(b[field],field==='authors'?2000:field==='tracking_url'?2500:1000)]));

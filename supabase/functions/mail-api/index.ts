@@ -1,3 +1,5 @@
+import {storedThumbnail} from './avatar-thumbnails.js';
+import {bootstrapResponse,contactCacheResponse} from './response-cache.js';
 import {administrator,managementAction} from './administration.js';
 import {staleDraftIDs} from './draft-reconciliation.js';
 import {formattedMail} from './formatted-mail.js';
@@ -70,7 +72,7 @@ async function sync(a:any,older=false,target:any={}){const claim=await checked(s
 async function rawMessage(m:any){if(!m.raw_path)throw new HTTPError(404,'原始邮件尚未保存');const {data,error}=await service.storage.from('mail-files').download(m.raw_path);if(error)throw new HTTPError(503,'原文下载失败');return new Uint8Array(await data.arrayBuffer());}
 async function backfillHeaders(user:string,limit=12){const rows=await checked(service.from('mail_messages').select('id,user_id,raw_path').eq('user_id',user).eq('reply_headers_loaded',false).in('folder',['inbox','sent','archive','custom']).order('created_at').limit(limit));let count=0;for(const m of rows){try{const parsed=await parseRaw(await rawMessage(m));await checked(service.from('mail_messages').update(replyHeaders(parsed)).eq('id',m.id).eq('user_id',user));count++;}catch{}}return count;}
 
-async function signContacts(contacts:any[]){for(const c of contacts)if(c.photo_path){const {data}=await service.storage.from('mail-files').createSignedUrl(c.photo_path,3600);c.photo_url=data?.signedUrl||'';}return contacts;}
+async function signContacts(contacts:any[],compact=false){if(compact){for(const c of contacts)delete c.photo_url;return contacts;}for(const c of contacts)if(c.photo_path){const {data}=await service.storage.from('mail-files').createSignedUrl(c.photo_path,3600);c.photo_url=data?.signedUrl||'';}return contacts;}
 async function loadContacts(user:string){const rows:any[]=[];for(let offset=0;offset<5000;offset+=500){const page=await checked(service.from('mail_contacts').select('*').eq('user_id',user).is('deleted_at',null).order('id').range(offset,offset+499));rows.push(...page);if(page.length<500)break;}return rows.sort((a,b)=>(a.name||a.email).localeCompare(b.name||b.email));}
 async function lookupPhoto(user:string,c:any,retry=false,background=false){
  if(c.deleted_at)return {status:'changed',cached:true};if(c.photo_path)return {status:'saved',cached:true};if(c.photo_lookup_status==='manual_empty'&&!retry)return {status:'manual_empty',cached:true};const key=photoKey(c);if(!retry&&photoLookupCached(c))return {status:c.photo_lookup_status,reason:c.photo_lookup_reason,cached:true};
@@ -125,17 +127,20 @@ Deno.serve(async(req:Request)=>{
  // Background work is bounded by the platform wall-time. Locks expire after crashes.
  const pending=await checked(service.from('mail_contacts').select('user_id').is('deleted_at',null).or('organization.eq.,photo_path.eq.').order('created_at',{ascending:false}).limit(200));const users=[...new Set([...accounts.map((a:any)=>a.user_id),...pending.map((c:any)=>c.user_id)])].slice(0,8);const work=(async()=>{for(const a of accounts){try{await sync(a);}catch(e){console.warn('mail_background_sync_failed',clean((e as Error).message,200));}}for(const user of users){try{await backfillHeaders(user as string,4);await autoPhoto(user as string);}catch(e){console.warn('mail_background_enrichment_failed',clean((e as Error).message,200));}}})();EdgeRuntime.waitUntil(work);return json({queued:accounts.length});
  }
- const token=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');const {data:auth,error:authError}=await service.auth.getUser(token);if(authError||!auth.user)throw new HTTPError(401,'请先登录');const user=auth.user.id;await rate(user);
+ const token=(req.headers.get('Authorization')||'').replace(/^Bearer\s+/i,'');const {data:auth,error:authError}=await service.auth.getUser(token);if(authError||!auth.user)throw new HTTPError(401,'请先登录');const user=auth.user.id;await rate(action.startsWith('avatar_')?'avatar:'+user:user,action.startsWith('avatar_')?180:60);
  if(action.startsWith('admin_mail_'))return json(await managementAction({service,user,action,b,checked,rate,HTTPError,parseHTML,credentials,smtp,composeRaw,sendRemote,sha}));
  const adminRole=await administrator(service,user,checked);
  if(adminRole){if(action==='bootstrap')return json({is_admin:true,admin_must_change:adminRole.must_change_password});throw new HTTPError(403,'管理员仅能使用管理功能');}
- if(action==='bootstrap'){
- const cfg=await settings(user);queueEnrichment(user);
- const [accounts,categories,contacts,drafts]=await Promise.all([checked(service.from('mail_accounts').select('id,email,label,color,provider,config,enabled,last_sync,sync_error,sync_state').eq('user_id',user).order('created_at')),checked(service.from('mail_categories').select('*').eq('user_id',user).order('sort_order').order('created_at').order('id')),loadContacts(user),checked(service.from('mail_drafts').select('*').eq('user_id',user).order('updated_at',{ascending:false}).limit(100))]);
- const profile=await checked(service.from('profiles').select('id,username,email,display_name,avatar_path').eq('id',user).single());if(profile.avatar_path&&profile.avatar_path.startsWith(user+'/')){const signed=await service.storage.from('avatars').createSignedUrl(profile.avatar_path,3600);profile.photo_url=signed.data?.signedUrl||'';}const counts=await checked(service.rpc('mail_stats',{p_user:user}));return json({is_admin:false,profile,accounts,categories,contacts:await signContacts(contacts),drafts,settings:cfg,counts});
+ if(action==='bootstrap')return json(await bootstrapResponse({service,user,b,checked,settings,queueEnrichment,loadContacts,signContacts:(rows:any[])=>signContacts(rows,b.compact_avatars===true)}));
+ if(action==='list'){const versions=await checked(service.rpc('mail_cache_versions',{p_user:user}));if(b.cache_version===versions.counts)return json({not_modified:true,cache_version:versions.counts});const result=await checked(service.rpc('mail_search',{p_user:user,p_folder:['inbox','sent','archive','trash','drafts','spam','custom','all','category_all'].includes(b.folder)?b.folder:'inbox',p_account:b.account_id?uuid(b.account_id):null,p_category:b.category_id?uuid(b.category_id):null,p_sender:clean(b.sender,254),p_query:clean(b.query,200),p_unread:b.unread===true,p_starred:b.starred===true,p_offset:Math.max(0,Number(b.offset)||0),p_limit:Math.min(100,Number(b.limit)||50),p_remote_folder:clean(b.remote_folder,1000),p_direction:['received','sent'].includes(b.direction)?b.direction:'',p_unanswered:b.unanswered===true,p_hide_ads:b.hide_ads===true}));return json({...result,cache_version:versions.counts});}
+ if(action==='get'){const version=await checked(service.rpc('mail_message_cache_version',{p_user:user,p_id:uuid(b.id)}));if(!version)throw new HTTPError(404,'邮件不存在或无权访问');if(b.cache_version===version)return json({not_modified:true,cache_version:version});const m=await own('mail_message_status',b.id,user),rows=await checked(service.from('mail_translations').select('language,content').eq('message_id',m.id).eq('user_id',user).like('language',TRANSLATION_PREFIX+'%'));return json({message:m,translations:await savedLatestTranslations(rows,m,parseHTML,sha),cache_version:version});}
+ if(action==='avatar_thumbnail'||action==='avatar_original'){
+  const self=b.id==='self',record=self?await checked(service.from('profiles').select('avatar_path').eq('id',user).single()):await own('mail_contacts',b.id,user),path=self?record.avatar_path:record.photo_path,bucket=self?'avatars':'mail-files';
+  if(!path||!path.startsWith(user+'/'))throw new HTTPError(404,'照片不存在');
+  if(action==='avatar_original'){const signed=await service.storage.from(bucket).createSignedUrl(path,3600);if(signed.error)throw new HTTPError(503,'原图暂时无法读取');return json({url:signed.data.signedUrl});}
+  if(b.source!==path)throw new HTTPError(409,'照片已更新，请刷新后重试');
+  const {Image}=await import('npm:imagescript@4.0.1');const bytes=await storedThumbnail({service,user,bucket,path,Image});return json({content:b64(bytes),mime_type:'image/jpeg',source:path,expires_at:Date.now()+7*86400000});
  }
- if(action==='list'){const result=await checked(service.rpc('mail_search',{p_user:user,p_folder:['inbox','sent','archive','trash','drafts','spam','custom','all','category_all'].includes(b.folder)?b.folder:'inbox',p_account:b.account_id?uuid(b.account_id):null,p_category:b.category_id?uuid(b.category_id):null,p_sender:clean(b.sender,254),p_query:clean(b.query,200),p_unread:b.unread===true,p_starred:b.starred===true,p_offset:Math.max(0,Number(b.offset)||0),p_limit:Math.min(100,Number(b.limit)||50),p_remote_folder:clean(b.remote_folder,1000),p_direction:['received','sent'].includes(b.direction)?b.direction:'',p_unanswered:b.unanswered===true,p_hide_ads:b.hide_ads===true}));return json(result);}
- if(action==='get'){const m=await own('mail_message_status',b.id,user),rows=await checked(service.from('mail_translations').select('language,content').eq('message_id',m.id).eq('user_id',user).like('language',TRANSLATION_PREFIX+'%'));return json({message:m,translations:await savedLatestTranslations(rows,m,parseHTML,sha)});}
  if(action==='account_save'){
  const id=b.id?uuid(b.id):crypto.randomUUID(),existing=b.id?await own('mail_accounts',id,user):null;
  const provider=['imap','gmail','outlook'].includes(b.provider)?b.provider:'imap';const address=email(b.email),label=clean(b.label,40);if(!label)throw new HTTPError(400,'请填写邮箱标签');
@@ -177,7 +182,7 @@ Deno.serve(async(req:Request)=>{
   p_offset:Math.max(0,Math.min(100000,Math.floor(Number(b.offset)||0))),p_limit:50
  })));
  }
- if(action==='contact_trash_list'){const offset=Math.max(0,Math.floor(Number(b.offset)||0)),result=await service.from('mail_contacts').select('*').eq('user_id',user).not('deleted_at','is',null).order('deleted_at',{ascending:false}).order('id').range(offset,offset+100);if(result.error)throw new HTTPError(503,'垃圾箱加载失败，请重试');const rows=result.data||[];return json({contacts:await signContacts(rows.slice(0,100)),has_more:rows.length>100});}
+ if(action==='contact_trash_list'){const offset=Math.max(0,Math.floor(Number(b.offset)||0)),result=await service.from('mail_contacts').select('*').eq('user_id',user).not('deleted_at','is',null).order('deleted_at',{ascending:false}).order('id').range(offset,offset+100);if(result.error)throw new HTTPError(503,'垃圾箱加载失败，请重试');const rows=result.data||[];return json({contacts:await signContacts(rows.slice(0,100),b.compact_avatars===true),has_more:rows.length>100});}
  if(action==='contact_delete'||action==='contact_restore'){const result=await checked(service.rpc('mail_contact_trash',{p_user:user,p_id:uuid(b.id),p_restore:action==='contact_restore'}));if(!result)throw new HTTPError(404,'联系人不存在或无权访问');return json({id:result});}
  if(action==='contact_merge'){const source=await activeContact(b.source,user),target=await activeContact(b.target,user);await checked(service.rpc('mail_contact_merge',{p_user:user,p_source:source.id,p_target:target.id}));if(target.photo_path&&target.photo_path!==source.photo_path)await service.storage.from('mail-files').remove([target.photo_path]);return json({id:source.id});}
  if(action==='photo_candidates'){
@@ -189,7 +194,7 @@ Deno.serve(async(req:Request)=>{
  }
  if(action==='contact_info'){await rate('contact-info:'+user,20,3600);if(b.contact?.id)await activeContact(b.contact.id,user);return json(await contactInformation(user,b.contact||{}));}
  if(action==='organization_labels')return json({contacts:await organizationLabels(user)});
- if(action==='contact_enrichment'){queueEnrichment(user);return json({contacts:await signContacts(await loadContacts(user))});}
+ if(action==='contact_enrichment'){queueEnrichment(user);return json(await contactCacheResponse({service,user,b,checked,loadContacts,signContacts:(rows:any[])=>signContacts(rows,b.compact_avatars===true)}));}
 
  if(action==='contact_photo_remove'){const c=await activeContact(b.id,user);const removed=await checked(service.from('mail_contacts').update({photo_path:'',photo_source:'',photo_source_url:'',photo_lookup_key:photoKey(c),photo_lookup_status:'manual_empty',photo_lookup_at:new Date().toISOString()}).eq('id',c.id).eq('user_id',user).is('deleted_at',null).select('id'));if(!removed.length)throw new HTTPError(409,'此联系人已在垃圾箱，请先恢复');if(c.photo_path)await service.storage.from('mail-files').remove([c.photo_path]);return json({ok:true});}
  if(action==='contact_photo'){await rate('photo:'+user,20,3600);const c=await activeContact(b.id,user);return json(await lookupPhoto(user,c,b.retry===true));}
@@ -232,7 +237,7 @@ Deno.serve(async(req:Request)=>{
  }catch{warning='邮件已投递，但本站已发送副本或草稿状态保存失败，请到原邮箱核实';}return json({ok:true,...result,warning});
  }
  if(action==='raw'){const m=await own('mail_messages',b.id,user);return json({content:b64(await rawMessage(m)),filename:clean(m.subject,120)+'.eml'});}
- if(action==='attachment'){const m=await own('mail_messages',b.id,user),parsed=await parseRaw(await rawMessage(m));const x=parsed.attachments?.[Number(b.index)];if(!x)throw new HTTPError(404,'附件不存在');return json({content:attachmentBase64(x.content),filename:x.filename,mime_type:x.mimeType});}
+ if(action==='attachment'){const version=await checked(service.rpc('mail_message_cache_version',{p_user:user,p_id:uuid(b.id)}));if(!version)throw new HTTPError(404,'邮件不存在或无权访问');if(b.cache_version===version)return json({not_modified:true,cache_version:version});const m=await own('mail_messages',b.id,user),parsed=await parseRaw(await rawMessage(m));const x=parsed.attachments?.[Number(b.index)];if(!x)throw new HTTPError(404,'附件不存在');return json({content:attachmentBase64(x.content),filename:x.filename,mime_type:x.mimeType,cache_version:version});}
  throw new HTTPError(400,'未知操作');
  }catch(e){const status=e instanceof HTTPError?e.status:400;return json({error:clean((e as Error).message,400)||'操作失败，请重试'},status);}
 });
