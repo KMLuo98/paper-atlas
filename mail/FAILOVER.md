@@ -5,7 +5,15 @@ Designated active mailbox service: `cyslrsdcnbgatjrxgppz`, organization `nfjgbar
 
 The December 2, 2026 copy contains the two Auth accounts with their existing password hashes and identities, profiles, administrator role, mailbox credentials re-encrypted into the destination Vault, and all mailbox database tables. Eleven business tables were compared using row counts and ordered row digests. The copy contains 557 messages, 71 contacts, one local draft, 13 translations, one scheduled-delivery record, manuscript history, and send idempotency records. No scheduled delivery was pending when copied.
 
-Storage downloads on the original return HTTP 402. Old mail attachments, raw MIME files, avatar files and photo candidates have **not** been copied. New uploads and newly received messages use the new project's storage. Its AI key is configured. This is a controlled single-writer handover, not a complete or continuously replicated project.
+Storage downloads on the original return HTTP 402. The original Storage bucket is not fully copied. Missing mail raw MIME files and their embedded attachments are being recovered directly from the connected mail providers. Recovery uses read-only IMAP locks, checks Message-ID before saving and keeps all existing mail rows and metadata. If the provider no longer has a matching original, the file stays pending. New uploads and newly received messages use the new project's storage. Its AI key is configured. This is a controlled single-writer handover, not a complete or continuously replicated project.
+
+## File recovery and browser cache
+
+An authenticated `attachment` or `raw` request can recover a missing raw file into the active project's `mail-files` bucket. A cron-token-protected maintenance request can recover up to 15 specified message IDs in a bounded batch. Neither path sends mail or changes provider flags. Local sent copies are located by Message-ID, never by a similar subject. Temporary Storage errors do not trigger provider downloads.
+
+At bootstrap the browser checks only this signed-in owner's exact photo sources in the former project cache. Existing small JPEG thumbnails can be restored into the active project's derived thumbnail paths; originals and chosen photo paths are never replaced. Original avatars without an available cached or downloadable file remain pending. Photographs must not be substituted by a new public search during migration.
+
+The browser stores response data in IndexedDB when Remember me is enabled. Thumbnails and opened original avatar bytes can remain for 90 days within a 64 MiB / 240-item per-owner cache; other mail responses and opened attachments keep the existing seven-day policy. Original-avatar reads validate the current photo path; repeated reads reuse cached bytes. Mail and attachment reads validate their server versions. Closing and reopening a normal browser preserves this cache. Explicit sign-out clears the signed-in owner's current and former project caches; private browsing, clearing site data or browser storage eviction can remove it. Cache is a speed optimization, not the only file backup.
 
 ## Current behavior
 

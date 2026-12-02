@@ -40,6 +40,17 @@ test('immutable thumbnail sources reuse cached bytes and a replaced photo fetche
  await request('a','mail-api','avatar_thumbnail',{id:'c',source:'a/replacement'});
  assert.equal(calls.length,2);
 });
+
+test('handover reuses the same owner and photo source from the former project and restores its thumbnail',async()=>{
+ const store=memory(),calls=[],key='avatar:'+JSON.stringify({id:'c',source:'u/photo'});await store.write('old:u',key,{source:'u/photo',content:'JPEG',expires_at:0});
+ const request=createCachedTransport({store,currentOwner:()=> 'new:u',legacyOwners:()=>['old:u'],send:async(name,action,b)=>{calls.push([action,b]);return {ok:true};}});
+ assert.equal((await request('new:u','mail-api','avatar_thumbnail',{id:'c',source:'u/photo'})).content,'JPEG');assert.equal(calls[0][0],'avatar_cache_restore');assert.equal((await store.read('new:u',key)).content,'JPEG');
+ await request('new:u','mail-api','avatar_thumbnail',{id:'c',source:'u/photo'});assert.equal(calls.length,1);
+});
+test('original avatar caches contain image bytes and validate a changed source',async()=>{
+ const store=memory(),calls=[];let path='u/one';const request=createCachedTransport({store,currentOwner:()=> 'u',send:async(name,action,b)=>{calls.push(b);return b.cache_version===path?{not_modified:true,cache_version:path}:{content:'JPEG '+path,mime_type:'image/jpeg',source:path,cache_version:path};}});
+ await request('u','mail-api','avatar_original',{id:'c'});assert.equal((await request('u','mail-api','avatar_original',{id:'c'})).content,'JPEG u/one');assert.equal(calls[1].inline,true);assert.equal(calls[1].cache_version,'u/one');path='u/two';assert.equal((await request('u','mail-api','avatar_original',{id:'c'})).content,'JPEG u/two');
+});
 test('body responses are reused after validation and query filters remain isolated',async()=>{
  const store=memory(),calls=[];let owner='a';const request=createCachedTransport({store,currentOwner:()=>owner,send:async(name,action,b)=>{calls.push(b);return b.cache_version===4?{not_modified:true,cache_version:4}:{message:{id:b.id,text_body:'Large content'},cache_version:4};}});
  const first=await request('a','mail-api','get',{id:'one'});first.message.text_body='UI edit';const second=await request('a','mail-api','get',{id:'one'});assert.equal(second.message.text_body,'Large content');assert.equal(calls[1].cache_version,4);
