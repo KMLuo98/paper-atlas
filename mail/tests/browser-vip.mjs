@@ -18,6 +18,13 @@ try{
   await page.locator('[data-action=nav][data-view=settings]').click();await page.locator('#preferences-form').waitFor();assert.match(await page.locator('.mini-pill').innerText(),vip?/GPT/:/DEEPSEEK/);assert.deepEqual(errors,[]);
   await context.close();
  }
+ // A fast status response while the startup list is still loading must override the old cached tier.
+ {
+  const context=await browser.newContext(),page=await context.newPage();
+  await context.addInitScript(()=>{window.__calls=[];window.__translations={};window.__fixture={is_vip:true,ai_provider:'gpt',profile:{username:'QA'},accounts:[{id:'a',email:'qa@example.edu',label:'School',enabled:false}],contacts:[],categories:[],settings:{},counts:[],drafts:[],messages:[]};localStorage.setItem('mail-startup-v2:translation-fixture',JSON.stringify({user:'translation-fixture',at:Date.now(),data:{...window.__fixture,is_vip:false,ai_provider:'deepseek'}}));});
+  const warm=mock.replace("if(action==='bootstrap')return structuredClone(d);","if(action==='bootstrap'){await new Promise(r=>setTimeout(r,80));return structuredClone(d);}").replace("if(action==='list')return", "if(action==='list')await new Promise(r=>setTimeout(r,600));if(action==='list')return");
+  await context.route('**/src/cloud.js*',r=>r.fulfill({body:warm,contentType:'application/javascript'}));await page.goto('http://127.0.0.1:5174/');await page.locator('.app-shell').waitFor();await page.waitForFunction(()=>document.querySelectorAll('.vip-profile-avatar.is-vip').length===2);assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('mail-startup-v2:translation-fixture')).data.is_vip),true);await context.close();
+ }
  for(const width of [390,1440]){
   const context=await browser.newContext({viewport:{width,height:950}}),page=await context.newPage();await context.addInitScript(()=>{window.__calls=[];window.__vip=false;});await context.route('**/src/cloud.js*',r=>r.fulfill({body:adminMock,contentType:'application/javascript'}));await page.goto('http://127.0.0.1:5174/');const button=page.locator('[data-admin-vip=u]');await button.waitFor();await button.click();await page.waitForFunction(()=>document.querySelector('[data-admin-vip]')?.getAttribute('aria-pressed')==='true');await page.locator('[data-admin-vip=u]').click();await page.waitForFunction(()=>document.querySelector('[data-admin-vip]')?.getAttribute('aria-pressed')==='false');assert.deepEqual(await page.evaluate(()=>window.__calls.filter(c=>c.action==='admin_mail_vip').map(c=>c.b.enabled)),[true,false]);assert.equal(await page.evaluate(()=>window.__calls.some(c=>['send','admin_mail_send','admin_mail_reset'].includes(c.action))),false);await context.close();
  }
