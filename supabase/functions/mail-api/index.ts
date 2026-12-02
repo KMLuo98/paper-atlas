@@ -2,7 +2,7 @@ import {verifyMailboxConnection} from './connection-test.js';
 import {replicaPolicy} from '../mail-status/policy.js';
 import {recordResponse} from '../mail-status/meter.js';
 import {storedThumbnail,restoreCachedThumbnail} from './avatar-thumbnails.js';
-import {readRemoteFile,restoreRawFile} from './file-recovery.js';
+import {readRemoteFile,restoreRawFile,recoverStoredCopy} from './file-recovery.js';
 import {bootstrapResponse,contactCacheResponse} from './response-cache.js';
 import {administrator,managementAction} from './administration.js';
 import {staleDraftIDs} from './draft-reconciliation.js';
@@ -74,7 +74,7 @@ async function sync(a:any,older=false,target:any={}){const claim=await checked(s
  return {account_id:a.id,added,removed,ai_error,folder_errors:_errors,missing_folder:_missing};
  }catch(e){await service.from('mail_accounts').update({sync_error:clean((e as Error).message,300),last_sync:new Date().toISOString()}).eq('id',a.id);throw e;}finally{await service.from('mail_accounts').update({lease_until:null}).eq('id',a.id);}}
 async function testAccount(account:any){return verifyMailboxConnection(account,{credentials:(a:any)=>credentials(service,a),graph,imap,smtp});}
-async function recoverRemote(m:any,client?:any,a?:any,s?:any){a=a||await own('mail_accounts',m.account_id,m.user_id);s=s||await credentials(service,a);return readRemoteFile(a,m,{secret:s,connect:imap,graph,parse:parseRaw,client});}
+async function recoverRemote(m:any,client?:any,a?:any,s?:any){const copy=await recoverStoredCopy({service,message:m,parse:parseRaw});if(copy)return copy;a=a||await own('mail_accounts',m.account_id,m.user_id);s=s||await credentials(service,a);return readRemoteFile(a,m,{secret:s,connect:imap,graph,parse:parseRaw,client});}
 async function rawMessage(m:any,recover=true){if(!recover){const saved=await service.storage.from('mail-files').download(m.raw_path);if(!saved.data)throw Error('原文尚未恢复');return new Uint8Array(await saved.data.arrayBuffer());}const result=await restoreRawFile({service,message:m,readRemote:recoverRemote});return result.bytes;}
 async function backfillHeaders(user:string,limit=12){const rows=await checked(service.from('mail_messages').select('id,user_id,account_id,message_id,remote_id,remote_folder,raw_path').eq('user_id',user).eq('reply_headers_loaded',false).in('folder',['inbox','sent','archive','custom']).order('created_at').limit(limit));let count=0;for(const m of rows){try{const parsed=await parseRaw(await rawMessage(m,false));await checked(service.from('mail_messages').update(replyHeaders(parsed)).eq('id',m.id).eq('user_id',user));count++;}catch{}}return count;}
 

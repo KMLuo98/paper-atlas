@@ -44,6 +44,19 @@ export async function readRemoteFile(account,message,{secret,connect,graph,parse
 
 export function missingStorageObject(error){return String(error?.statusCode||error?.status)==='404'||/object not found|not_found|nosuchkey/i.test(String(error?.message||error?.error||''));}
 
+export async function recoverStoredCopy({service,message,parse}){
+ if(!message.message_id)return null;
+ const {data:copies,error}=await service.from('mail_messages').select('id,user_id,message_id,raw_path,attachments').eq('user_id',message.user_id).eq('message_id',message.message_id).neq('id',message.id).limit(12);
+ if(error)throw Error('邮件副本读取失败');
+ const fingerprint=row=>JSON.stringify((row.attachments||[]).map(a=>[a.filename,a.mime_type,a.size,a.content_id||'']));
+ for(const copy of copies||[]){
+  if(copy.user_id!==message.user_id||copy.message_id!==message.message_id||!copy.raw_path?.startsWith(message.user_id+'/')||copy.raw_path===message.raw_path||fingerprint(copy)!==fingerprint(message))continue;
+  const saved=await service.storage.from('mail-files').download(copy.raw_path);if(!saved.data||saved.data.size>MAX_RAW_BYTES)continue;
+  try{return await verified(new Uint8Array(await saved.data.arrayBuffer()),message,parse);}catch{}
+ }
+ return null;
+}
+
 export async function restoreRawFile({service,message,readRemote}){
  if(!message.raw_path?.startsWith(message.user_id+'/'))throw Error('原始邮件路径无效');
  const bucket=service.storage.from('mail-files'),saved=await bucket.download(message.raw_path);

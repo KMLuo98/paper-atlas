@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readRemoteFile,restoreRawFile} from '../../supabase/functions/mail-api/file-recovery.js';
+import {readRemoteFile,restoreRawFile,recoverStoredCopy} from '../../supabase/functions/mail-api/file-recovery.js';
 
 const account={id:'a',user_id:'u',provider:'imap',sync_state:{folders:[{path:'Sent'}]}},message={id:'m',user_id:'u',account_id:'a',remote_id:'INBOX|5:7',remote_folder:'INBOX',message_id:'<expected@example.org>',raw_path:'u/a/m.eml'};
 function fixture({valid='5',matches=[8],ids={7:'other',8:'expected'}}={}){
@@ -29,4 +29,11 @@ test('a missing raw file is uploaded once to its owned path without changing mai
 });
 test('temporary Storage failure does not re-download from the original mailbox',async()=>{
  const service={storage:{from(){return{download:async()=>({error:{statusCode:'503'}})};}}};await assert.rejects(restoreRawFile({service,message,readRemote(){throw Error('Should not run');}}),/暂时/);
+});
+
+test('stored copies must have the same owner, verified Message-ID and attachment layout',async()=>{
+ const filters=[],copies=[{...message,id:'other-owner',user_id:'other',raw_path:'other/file'},{...message,id:'wrong-files',raw_path:'u/wrong',attachments:[{filename:'wrong'}]},{...message,id:'safe-copy',raw_path:'u/same'}];
+ const query={select(){return query;},eq(...args){filters.push(args);return query;},neq(){return query;},limit:async()=>({data:copies})},downloads=[];
+ const service={from(){return query;},storage:{from(){return{download:async path=>{downloads.push(path);return{data:new Blob(['expected'])};}};}}};
+ const bytes=await recoverStoredCopy({service,message,parse:fixture().parse});assert.equal(new TextDecoder().decode(bytes),'expected');assert.deepEqual(downloads,['u/same']);assert.deepEqual(filters,[['user_id','u'],['message_id',message.message_id]]);
 });
