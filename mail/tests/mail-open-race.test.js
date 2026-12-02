@@ -5,18 +5,23 @@ import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../src/main.js',import.meta.url),'utf8');
 const code=source.slice(source.indexOf('async function openMail(id)'),source.indexOf('\nasync function patchMessage'));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
-function harness(){
+function harness(readOnly=false){
  const patch=deferred(),get=deferred(),messages=[{id:'a',is_read:false},{id:'b',is_read:false}];
  const S={user:{id:'owner'},view:'inbox',current:null,messages,language:'zh'},toasts=[],errors=[];
  let bootstraps=0,clears=0,renders=0;
  const deps={S,api:async(action)=>action==='get'?get.promise:patch.promise,pageSnapshot:()=>({state:{...S}}),pageKey:state=>state.view+':'+(state.current?.id||''),rememberPage(){},render(){renders++;},window:{scrollTo(){}},toast:message=>toasts.push(message),cache:()=>({clear(){clears++;}}),bootstrap:async()=>{bootstraps++;if(deps.bootstrapError)throw deps.bootstrapError;},error:error=>errors.push(error)};
- const open=new Function('deps','const {S,api,pageSnapshot,pageKey,rememberPage,render,window,toast,cache,bootstrap,error}=deps;let mailOpenRequest=0;return '+code)(deps);
+ const open=new Function('deps','const {S,api,pageSnapshot,pageKey,rememberPage,render,window,toast,cache,bootstrap,error}=deps;const snapshotReadOnly='+readOnly+';let mailOpenRequest=0;return '+code)(deps);
  return {S,patch,get,open,toasts,errors,deps,counts:()=>({bootstraps,clears,renders})};
 }
 async function opened(h){
  const running=h.open('a');h.get.resolve({message:{id:'a',is_read:false},translations:{}});
  await new Promise(resolve=>setImmediate(resolve));return {running,mail:h.S.current};
 }
+
+test('a read-only replica opens unread messages without updating read flags',async()=>{
+ const h=harness(true),{running}=await opened(h);await running;
+ assert.equal(h.S.current.is_read,false);assert.equal(h.counts().clears,0);assert.equal(h.counts().bootstraps,0);assert.deepEqual(h.toasts,[]);
+});
 
 test('returning to the list during read synchronization does not access a cleared current message',async()=>{
  const h=harness(),{running,mail}=await opened(h);

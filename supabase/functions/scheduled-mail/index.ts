@@ -1,3 +1,5 @@
+import {replicaPolicy} from '../mail-status/policy.js';
+import {recordResponse} from '../mail-status/meter.js';
 import {createClient} from 'npm:@supabase/supabase-js@2.117.3';
 import {parseHTML} from 'npm:linkedom@0.18.13';
 import {clean,uuid,addresses} from '../mail-api/core.js';
@@ -8,7 +10,7 @@ import {scheduledTime,deliverScheduled} from './queue.js';
 const env=(key:string)=>Deno.env.get(key)||'';
 const service=createClient(env('SUPABASE_URL'),env('SUPABASE_SERVICE_ROLE_KEY'),{auth:{persistSession:false,autoRefreshToken:false}});
 const headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'authorization,apikey,content-type','Content-Type':'application/json'};
-const json=(value:any,status=200)=>new Response(JSON.stringify(value),{status,headers});
+const json=(value:any,status=200)=>{recordResponse(service,new URL(env('SUPABASE_URL')).hostname.split('.')[0],value);return new Response(JSON.stringify(value),{status,headers});};
 class HTTPError extends Error {constructor(public status:number,message:string){super(message);}}
 const checked=async(p:any)=>{const {data,error}=await p;if(error)throw new HTTPError(503,'云端保存或读取失败，请重试');return data;};
 async function own(table:string,id:string,user:string){const row=await checked(service.from(table).select('*').eq('id',uuid(id)).eq('user_id',user).maybeSingle());if(!row)throw new HTTPError(404,'记录不存在或无权访问');return row;}
@@ -39,7 +41,7 @@ Deno.serve(async(req:Request)=>{
  if(req.method==='OPTIONS')return new Response('ok',{headers});
  if(req.method!=='POST')return json({error:'仅支持 POST'},405);
  try{
-  const b=await req.json(),action=clean(b.action,60);
+  const b=await req.json(),action=clean(b.action,60);const replica=await replicaPolicy(service,'scheduled-mail',action);if(replica.error)return json({error:replica.error},503);
   if(action==='cron'){
    if(!await checked(service.rpc('mail_cron_check',{p_token:clean(b.token,100)})))throw new HTTPError(401,'无效调度凭证');
    // Keep working if pg_net's short HTTP timeout disconnects during SMTP delivery.

@@ -1,3 +1,5 @@
+import {replicaPolicy} from '../mail-status/policy.js';
+import {recordResponse} from '../mail-status/meter.js';
 import {storedThumbnail} from './avatar-thumbnails.js';
 import {bootstrapResponse,contactCacheResponse} from './response-cache.js';
 import {administrator,managementAction} from './administration.js';
@@ -102,7 +104,7 @@ function queueEnrichment(user:string,ids?:string[]){EdgeRuntime.waitUntil(enrich
 Deno.serve(async(req:Request)=>{
  const origin=req.headers.get('Origin')||'',allowed=['https://kmluo98.github.io','http://127.0.0.1:5174','http://localhost:5174'];
  const headers:Record<string,string>={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Vary':'Origin','Access-Control-Allow-Headers':'authorization,apikey,content-type,x-client-info','Access-Control-Allow-Methods':'POST,OPTIONS'};if(allowed.includes(origin))headers['Access-Control-Allow-Origin']=origin;
- const json=(x:unknown,status=200)=>new Response(JSON.stringify(x),{headers,status});
+ const json=(x:unknown,status=200)=>{recordResponse(service,new URL(env('SUPABASE_URL')).hostname.split('.')[0],x);return new Response(JSON.stringify(x),{headers,status});};
  try{
  if(origin&&!allowed.includes(origin))return json({error:'网页来源未获允许'},403);
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
@@ -115,8 +117,9 @@ Deno.serve(async(req:Request)=>{
  }catch{return Response.redirect(FRONT+'#settings?oauth=error',302);}
  }
  if(req.method!=='POST')return json({error:'请使用 POST'},405);
- if(Number(req.headers.get('Content-Length')||0)>22000000)throw new HTTPError(413,'请求超过大小限制');const text=await req.text();if(text.length>22000000)throw new HTTPError(413,'请求过大');let b;try{b=JSON.parse(text);}catch{throw new HTTPError(400,'请求格式无效');}const action=clean(b.action,40);
+ if(Number(req.headers.get('Content-Length')||0)>22000000)throw new HTTPError(413,'请求超过大小限制');const text=await req.text();if(text.length>22000000)throw new HTTPError(413,'请求过大');let b;try{b=JSON.parse(text);}catch{throw new HTTPError(400,'请求格式无效');}const action=clean(b.action,40);const replica=await replicaPolicy(service,'mail-api',action);if(replica.error)return json({error:replica.error},503);
  if(action==='health')return json({ok:true,ai_configured:Boolean(env('LLM_API_KEY')||env('DEEPSEEK_API_KEY')),model:env('LLM_MODEL')||'deepseek-flash',sync_interval_minutes:5,sync_interval_configurable:true,translation_latest_only:true,translation_chunked:true,oauth_callback:callback()});
+ if(action==='login'&&replica.read_only){const ip=(req.headers.get('x-forwarded-for')||'unknown').split(',')[0];await rate('auth:'+await sha(ip),12,300);const identifier=clean(b.username,80);if(!/^[A-Za-z0-9_]{3,24}$/.test(identifier))throw new HTTPError(401,'用户名或密码不正确');const p=await checked(service.from('profiles').select('email').ilike('username',identifier.replaceAll('_','\\_')).maybeSingle());const client=createClient(env('SUPABASE_URL'),env('SUPABASE_ANON_KEY'),{auth:{persistSession:false,autoRefreshToken:false}});const result=await client.auth.signInWithPassword({email:p?.email||'missing@invalid.example',password:String(b.password||'').slice(0,1024)});if(result.error||!result.data.session)throw new HTTPError(401,'用户名或密码不正确');return json({session:result.data.session});}
  if(action==='login'||action==='register'){
  const ip=(req.headers.get('x-forwarded-for')||'unknown').split(',')[0];await rate('auth:'+await sha(ip),12,300);
  const r=await fetch(env('SUPABASE_URL')+'/functions/v1/library-api',{method:'POST',headers:{'Content-Type':'application/json',apikey:env('SUPABASE_ANON_KEY')},body:JSON.stringify({action,username:b.username,email:b.email,password:b.password}),signal:AbortSignal.timeout(25000)});return json(await r.json(),r.status);
@@ -131,7 +134,7 @@ Deno.serve(async(req:Request)=>{
  if(action.startsWith('admin_mail_'))return json(await managementAction({service,user,action,b,checked,rate,HTTPError,parseHTML,credentials,smtp,composeRaw,sendRemote,sha}));
  const adminRole=await administrator(service,user,checked);
  if(adminRole){if(action==='bootstrap')return json({is_admin:true,admin_must_change:adminRole.must_change_password});throw new HTTPError(403,'管理员仅能使用管理功能');}
- if(action==='bootstrap')return json(await bootstrapResponse({service,user,b,checked,settings,queueEnrichment,loadContacts,signContacts:(rows:any[])=>signContacts(rows,b.compact_avatars===true)}));
+ if(action==='bootstrap')return json(await bootstrapResponse({service,user,b,checked,settings,queueEnrichment:replica.read_only?()=>{}:queueEnrichment,loadContacts,signContacts:(rows:any[])=>signContacts(rows,b.compact_avatars===true)}));
  if(action==='list'){const versions=await checked(service.rpc('mail_cache_versions',{p_user:user}));if(b.cache_version===versions.counts)return json({not_modified:true,cache_version:versions.counts});const result=await checked(service.rpc('mail_search',{p_user:user,p_folder:['inbox','sent','archive','trash','drafts','spam','custom','all','category_all'].includes(b.folder)?b.folder:'inbox',p_account:b.account_id?uuid(b.account_id):null,p_category:b.category_id?uuid(b.category_id):null,p_sender:clean(b.sender,254),p_query:clean(b.query,200),p_unread:b.unread===true,p_starred:b.starred===true,p_offset:Math.max(0,Number(b.offset)||0),p_limit:Math.min(100,Number(b.limit)||50),p_remote_folder:clean(b.remote_folder,1000),p_direction:['received','sent'].includes(b.direction)?b.direction:'',p_unanswered:b.unanswered===true,p_hide_ads:b.hide_ads===true}));return json({...result,cache_version:versions.counts});}
  if(action==='get'){const version=await checked(service.rpc('mail_message_cache_version',{p_user:user,p_id:uuid(b.id)}));if(!version)throw new HTTPError(404,'邮件不存在或无权访问');if(b.cache_version===version)return json({not_modified:true,cache_version:version});const m=await own('mail_message_status',b.id,user),rows=await checked(service.from('mail_translations').select('language,content').eq('message_id',m.id).eq('user_id',user).like('language',TRANSLATION_PREFIX+'%'));return json({message:m,translations:await savedLatestTranslations(rows,m,parseHTML,sha),cache_version:version});}
  if(action==='avatar_thumbnail'||action==='avatar_original'){
@@ -194,7 +197,7 @@ Deno.serve(async(req:Request)=>{
  }
  if(action==='contact_info'){await rate('contact-info:'+user,20,3600);if(b.contact?.id)await activeContact(b.contact.id,user);return json(await contactInformation(user,b.contact||{}));}
  if(action==='organization_labels')return json({contacts:await organizationLabels(user)});
- if(action==='contact_enrichment'){queueEnrichment(user);return json(await contactCacheResponse({service,user,b,checked,loadContacts,signContacts:(rows:any[])=>signContacts(rows,b.compact_avatars===true)}));}
+ if(action==='contact_enrichment'){if(!replica.read_only)queueEnrichment(user);return json(await contactCacheResponse({service,user,b,checked,loadContacts,signContacts:(rows:any[])=>signContacts(rows,b.compact_avatars===true)}));}
 
  if(action==='contact_photo_remove'){const c=await activeContact(b.id,user);const removed=await checked(service.from('mail_contacts').update({photo_path:'',photo_source:'',photo_source_url:'',photo_lookup_key:photoKey(c),photo_lookup_status:'manual_empty',photo_lookup_at:new Date().toISOString()}).eq('id',c.id).eq('user_id',user).is('deleted_at',null).select('id'));if(!removed.length)throw new HTTPError(409,'此联系人已在垃圾箱，请先恢复');if(c.photo_path)await service.storage.from('mail-files').remove([c.photo_path]);return json({ok:true});}
  if(action==='contact_photo'){await rate('photo:'+user,20,3600);const c=await activeContact(b.id,user);return json(await lookupPhoto(user,c,b.retry===true));}

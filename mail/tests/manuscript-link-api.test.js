@@ -33,7 +33,7 @@ function fixture(mails=[],publisherMetadata=null){
   single(){return this.result(true);}then(resolve,reject){return this.result().then(resolve,reject);}
  }
  const service={from:table=>new Query(table),rpc:async()=>({data:true}),auth:{getUser:async token=>token==='valid'?{data:{user:{id:'owner'}}}:{data:{user:null},error:Error('denied')}}};
- vm.runInNewContext(source,{...core,parseHTML,createClient:()=>service,Deno:{env:{get:()=>''},serve:fn=>handler=fn},Request,Response,URL,AbortSignal,TextEncoder,crypto,structuredClone,console,fetchStatusPage:async item=>{publisherReads.push(structuredClone(item));return publisherMetadata||{events:[]};},fetch:async()=>{throw Error('No external query is needed');}});
+ vm.runInNewContext(source,{...core,replicaPolicy:async()=>({read_only:false,error:""}),recordResponse(){},parseHTML,createClient:()=>service,Deno:{env:{get:name=>name==='SUPABASE_URL'?'https://project.supabase.co':''},serve:fn=>handler=fn},Request,Response,URL,AbortSignal,TextEncoder,crypto,structuredClone,console,fetchStatusPage:async item=>{publisherReads.push(structuredClone(item));return publisherMetadata||{events:[]};},fetch:async()=>{throw Error('No external query is needed');}});
  return {workspace,queries,publisherReads,request:(body,token='valid')=>handler(new Request('https://project.supabase.co/functions/v1/manuscripts-api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}))};
 }
 

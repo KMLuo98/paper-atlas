@@ -1,3 +1,5 @@
+import {replicaPolicy} from '../mail-status/policy.js';
+import {recordResponse} from '../mail-status/meter.js';
 import {conditionalAcademic} from '../mail-api/response-cache.js';
 import {createClient} from 'npm:@supabase/supabase-js@2.117.3';
 import {parseHTML} from 'npm:linkedom@0.18.13';
@@ -221,7 +223,7 @@ Deno.serve(async request=>{
  const allowed=['https://kmluo98.github.io','http://127.0.0.1:5174','http://localhost:5174'];
  const headers:any={'Content-Type':'application/json','Cache-Control':'no-store','Vary':'Origin','Access-Control-Allow-Headers':'authorization,apikey,content-type,x-client-info','Access-Control-Allow-Methods':'POST,OPTIONS'};
  if(allowed.includes(origin))headers['Access-Control-Allow-Origin']=origin;
- const json=(data:any,status=200)=>new Response(JSON.stringify(data),{status,headers});
+ const json=(data:any,status=200)=>{recordResponse(service,new URL(env('SUPABASE_URL')).hostname.split('.')[0],data);return new Response(JSON.stringify(data),{status,headers});};
  try{
   if(origin&&!allowed.includes(origin))throw new RequestError(403,'来源未授权');
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
@@ -233,7 +235,7 @@ Deno.serve(async request=>{
   const limit=await checked(service.rpc('consume_rate_limit',{bucket_key:'mail:manuscript:'+user,maximum:120,window_seconds:60}));
   if(!limit)throw new RequestError(429,'操作过于频繁，请稍后重试');
   const input=await request.text();if(input.length>60000)throw new RequestError(413,'提交内容过大');
-  const b=JSON.parse(input),action=b.action;
+  const b=JSON.parse(input),action=b.action;const replica=await replicaPolicy(service,'manuscripts-api',action);if(replica.error)return json({error:replica.error},503);
   if(action==='get'){
    if(Number.isSafeInteger(b.cache_version)&&b.cache_identity_version===MANUSCRIPT_IDENTITY_VERSION){const metadata=await checked(service.from(table).select('version').eq('user_id',user).maybeSingle());if(metadata?.version===b.cache_version)return json({not_modified:true,version:metadata.version});}
    return json(conditionalAcademic(view(await upgradeWorkspace(user)),b.cache_version));

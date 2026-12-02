@@ -11,7 +11,7 @@ function harness(formId,values,{provider='school',failAction=''}={}){
  // Native HTMLFormElement named properties can shadow inherited properties such as id.
  const form={id:{tagName:'INPUT',name:'id'},getAttribute:key=>key==='id'?formId:null,entries:Object.entries(values),elements:{photo_file:{files:[]}}};
  let handler;
- const context={
+ const context={snapshotReadOnly:false,
   document:{addEventListener:(event,fn)=>{if(event==='submit')handler=fn;}},
   $:selector=>selector==='#provider-select'?{value:provider}:selector==='.form-error'?message:button,
   FormData:class{constructor(f){this.entries=f.entries;}[Symbol.iterator](){return this.entries[Symbol.iterator]();}},

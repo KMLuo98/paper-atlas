@@ -17,3 +17,7 @@ verify_jwt = false
 [functions.avatar-thumbnails]
 # Restrict each request to avatars owned by the authenticated user.
 verify_jwt = false
+
+[functions.mail-status]
+# Public availability and aggregate estimates only; contains no account or message data.
+verify_jwt = false
