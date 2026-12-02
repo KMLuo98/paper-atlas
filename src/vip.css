@@ -5,29 +5,69 @@
   border-radius: 50%;
 }
 
-.workspace-avatar-frame[data-vip-avatar]::before,
-.workspace-avatar-frame[data-vip-avatar]::after {
+.workspace-avatar-frame[data-vip-avatar]::before {
   position: absolute;
   z-index: 1;
+  inset: -2px;
+  border: 2px solid #c18c34;
+  border-radius: inherit;
   pointer-events: none;
   content: '';
 }
 
-.workspace-avatar-frame[data-vip-avatar]::before {
-  inset: -2px;
-  border: 1.5px solid #c59033;
-  border-radius: 50%;
-  box-shadow: 0 0 0 1px #fff1bf80, inset 0 0 0 1px #fff1bf70;
+@supports (mask-composite: exclude) {
+  .workspace-avatar-frame[data-vip-avatar]::before {
+    border: 0;
+    padding: 2px;
+    background: conic-gradient(from 210deg, #a87632, #e2b864 17%, #fae2a5 39%, #b77f2f 65%, #dbad55 84%, #a87632);
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
 }
 
-.workspace-avatar-frame[data-vip-avatar]::after {
-  inset: auto auto -3px 50%;
-  width: 6px;
-  height: 6px;
-  border: 1px solid #9b641b;
-  border-radius: 1px;
-  background: linear-gradient(135deg, #fff0ac, #cc9434 72%);
-  transform: translateX(-50%) rotate(45deg);
+.workspace-vip-badge {
+  position: absolute;
+  z-index: 2;
+  right: -4px;
+  bottom: -4px;
+  display: none;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border: 1px solid #fff5d8;
+  border-radius: 50%;
+  background: linear-gradient(155deg, #f6d996 7%, #d6a24b 59%, #b97722);
+  box-shadow: inset 0 0 0 1px #a87436b0, 0 1px 2px #402b1c38;
+  pointer-events: none;
+}
+
+.workspace-avatar-frame[data-vip-avatar] .workspace-vip-badge {
+  display: grid;
+}
+
+.workspace-vip-badge::before {
+  width: 9px;
+  height: 8px;
+  background: linear-gradient(112deg, transparent 49%, #c48b32 51% 58%, transparent 60%),
+    linear-gradient(#fff8d9 0 39%, #efd086 41% 50%, #fff0b8 52% 100%);
+  clip-path: polygon(23% 8%, 77% 8%, 100% 38%, 50% 100%, 0 38%);
+  filter: drop-shadow(0 1px #875422);
+  content: '';
+}
+
+:is(.topbar, .shell[data-sidebar-collapsed] .sidebar) .workspace-vip-badge {
+  width: 13px;
+  height: 13px;
+}
+
+:is(.topbar, .shell[data-sidebar-collapsed] .sidebar) .workspace-vip-badge::before {
+  width: 8px;
+  height: 7px;
+}
+
+@media (max-width: 700px) {
+  .profile .workspace-vip-badge { width: 13px; height: 13px; }
+  .profile .workspace-vip-badge::before { width: 8px; height: 7px; }
 }
 
 .admin-user-details {

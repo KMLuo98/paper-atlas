@@ -66,6 +66,7 @@ export function renderProfile({state, shell, icon, busy, modal, toast, refresh, 
           ${option(icon, 'files', t('设备缓存', 'Device cache'), {route:'device-cache', detail:t('离线阅读与本地 PDF 导入', 'Offline reading and local PDF import')})}
           ${option(icon, 'braces', t('API 与集成', 'API and integrations'), {route:'api', detail:t('访问令牌与接口文档', 'Access tokens and API documentation')})}
           ${option(icon, 'database', t('云端设置', 'Cloud settings'), {route:'settings', detail:t('Supabase 连接、模型与邮箱', 'Supabase connection, models and email')})}
+          ${option(icon, 'info', t('流量统计', 'Data transfer'), {route:'traffic', detail:t('查看云端流量、额度与重置时间', 'Cloud transfer, quotas and reset dates')})}
         </div>
       </section>
       <section class="settings-card settings-panel settings-danger settings-span">

@@ -1,5 +1,6 @@
 import {escapeHTML as escape} from './core.js';
 import {getLanguage} from './i18n.js';
+import {settingsPageHeading} from './settings-view.js';
 
 const project = 'https://supabase.com/dashboard/project/';
 const usage = 'https://supabase.com/dashboard/org/';
@@ -42,7 +43,7 @@ function cards(values = {}) {
     const eligible = reset && reset.getTime() > Date.now();
     const tip = eligible ? local('下次重置于 ', 'Next reset: ') + readableDate(reset)
       : local('请在 Supabase 用量页查看账单周期。', 'The billing cycle is available in the Supabase usage dashboard.');
-    return `<section class="settings-card traffic-usage-card"><h3>${escape(label)} <span class="help-tooltip" tabindex="0">?<span role="tooltip">${escape(tip)}</span></span></h3>
+    return `<section class="settings-card settings-panel traffic-usage-card"><h2>${escape(label)} <span class="help-tooltip" tabindex="0">?<span role="tooltip">${escape(tip)}</span></span></h2>
       ${quotaRow(local('非缓存出站', 'Uncached egress'), eligible ? data.uncached : null)}
       ${quotaRow(local('缓存出站', 'Cached egress'), eligible ? data.cached : null)}
       ${eligible && asOf ? `<small>${escape(local('统计于 ', 'Reported ') + readableDate(asOf))}</small>` : ''}
@@ -50,9 +51,12 @@ function cards(values = {}) {
   }).join('');
 }
 
-export function renderTrafficUsage({shell, api}) {
+export function renderTrafficUsage({shell, api, back}) {
   const title = local('流量统计', 'Data transfer');
-  shell(title, `<div class="content"><h1 class="page-title">${title}</h1><div data-traffic-usage>${cards()}</div></div>`);
+  shell(title, `<div class="content settings-page">
+    ${settingsPageHeading(title, {back})}
+    <div class="settings-grid" data-traffic-usage>${cards()}</div>
+  </div>`);
   const root = document.querySelector('[data-traffic-usage]');
   api('traffic_usage').then(report => {
     if (root?.isConnected) root.innerHTML = cards(report.projects);

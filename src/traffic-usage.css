@@ -1,12 +1,11 @@
-[data-traffic-usage] {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
-  gap: 1rem;
-  margin-top: 1rem;
-}
-
 .traffic-usage-card {
   align-self: start;
+}
+
+.traffic-usage-card h2 {
+  margin: 0;
+  font-size: 1.1rem;
+  line-height: 1.4;
 }
 
 .traffic-usage-card a {

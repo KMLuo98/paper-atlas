@@ -271,3 +271,20 @@ test('settings switch styles and open the device cache on a separate page', asyn
  assert(root.querySelector('[data-cache-import]'));
  assert(root.querySelector('[data-cache-toggle]'));
 });
+
+test('traffic statistics open from personal settings with a return control', async()=>{
+ const f=fixture();
+ f.context.escape=core.escapeHTML;
+ vm.runInContext(strip('../src/traffic-usage.js'), f.context);
+ f.context.location.hash='#/profile';
+ await f.qa.render();
+ assert.equal(f.document.querySelector('.sidebar [data-nav=traffic]'),null);
+ const entry=f.document.querySelector('[data-profile-nav=traffic]');
+ assert.match(entry.textContent,/流量统计/);
+ await entry.onclick();
+ assert.equal(f.context.location.hash,'#/traffic');
+ assert.equal(f.document.querySelector('.settings-page h1').textContent,'流量统计');
+ assert(f.document.querySelector('[data-settings-back]'));
+ assert.equal(f.document.querySelectorAll('[data-traffic-usage] .traffic-usage-card').length,2);
+ assert(f.document.querySelector('.sidebar [data-nav=profile].active'));
+});
