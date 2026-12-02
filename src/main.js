@@ -52,7 +52,7 @@ let librarySnapshot, syncTimer;
 const chatUI=createChatUI({user:()=>state.user,toast,go});
 const authorUI=createAuthorDirectory({state,shell,icon,modal,busy,toast,go,goBack,uiIcons,syncMetadata:syncDeviceLibrary});
 const deviceFiles=createDeviceFilesPanel({
-  owner:()=>state.user?.id, papers:()=>state.papers, authors:()=>state.authorProfiles || [], profile:()=>state.profile,
+  owner:()=>state.user?.id, project:cloudConfig.url, papers:()=>state.papers, authors:()=>state.authorProfiles || [], profile:()=>state.profile,
   deviceFor:deviceLibrary, thumbnails:(owner,paths)=>cachedAuthorPhotos(db,owner,paths)
 });
 const {uploadDialog,analyzePaper,batchAnalyze}=createLibraryActions({state,modal,icon,busy,toast,refresh,render,go,uiIcons});
