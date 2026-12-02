@@ -1,11 +1,16 @@
 import {paperStoragePaths} from './paper-files.js';
 import {removeUserFiles} from './account.js';
+import {isVipMember} from './vip.js';
 const str=(value,max=1000)=>typeof value==='string'?value.slice(0,max).trim():'';
 export async function adminAction({service,userId,action,body,limit,createAuth,HTTPError}){
 
       const {data:admin,error:roleError}=await service.from('admin_users').select('user_id,must_change_password').eq('user_id',userId).maybeSingle();
       if(roleError)throw new HTTPError(503,'管理员权限读取失败');
-      if(action==='admin_status')return ({is_admin:Boolean(admin),must_change_password:Boolean(admin?.must_change_password)});
+      if(action==='admin_status')return {
+        is_admin:Boolean(admin),
+        must_change_password:Boolean(admin?.must_change_password),
+        is_vip:await isVipMember(service,userId,HTTPError)
+      };
       if(!admin)throw new HTTPError(403,'需要管理员权限');
       async function verifyAdminPassword(){
         if(typeof body.password!=='string'||body.password.length>1024)throw new HTTPError(400,'请输入当前管理员密码');
@@ -32,9 +37,28 @@ export async function adminAction({service,userId,action,body,limit,createAuth,H
       const page=Math.max(0,Math.floor(Number(body.page)||0));
       if(action==='admin_users'){
         const {data,error}=await service.from('profiles').select('id,username,email,display_name,created_at').order('created_at',{ascending:false}).range(page*100,page*100+99);if(error)throw new HTTPError(503,'用户列表读取失败');
-        const usage=await service.rpc('account_storage_stats',{target_ids:data.map(user=>user.id)});if(usage.error)throw new HTTPError(503,'空间用量读取失败');
-        const ai=await service.rpc('account_ai_stats',{target_ids:data.map(user=>user.id)});if(ai.error)throw new HTTPError(503,'AI 额度读取失败');
-        return ({users:data.map(user=>({...user,...usage.data?.find(row=>row.user_id===user.id),...ai.data?.find(row=>row.user_id===user.id)})),page,has_more:data.length===100});
+        if(!data.length)return {users:[],page,has_more:false};
+        const ids=data.map(user=>user.id);
+        const [usage,ai,vip]=await Promise.all([
+          service.rpc('account_storage_stats',{target_ids:ids}),
+          service.rpc('account_ai_stats',{target_ids:ids}),
+          service.from('account_vip_memberships').select('user_id').eq('enabled',true).in('user_id',ids)
+        ]);
+        if(usage.error)throw new HTTPError(503,'空间用量读取失败');
+        if(ai.error)throw new HTTPError(503,'AI 额度读取失败');
+        if(vip.error)throw new HTTPError(503,'VIP 状态读取失败');
+        const vipIds=new Set(vip.data.map(row=>row.user_id));
+        return {users:data.map(user=>({...user,...usage.data?.find(row=>row.user_id===user.id),...ai.data?.find(row=>row.user_id===user.id),is_vip:vipIds.has(user.id)})),page,has_more:data.length===100};
+      }
+      if(action==='admin_set_vip'){
+        const target=body.user_id,enabled=body.enabled;
+        if(typeof target!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(target)||typeof enabled!=='boolean')throw new HTTPError(400,'请指定有效用户和 VIP 状态');
+        const profile=await service.from('profiles').select('id').eq('id',target).maybeSingle();
+        if(profile.error)throw new HTTPError(503,'用户读取失败');
+        if(!profile.data)throw new HTTPError(404,'用户不存在');
+        const saved=await service.from('account_vip_memberships').upsert({user_id:target,enabled,updated_at:new Date().toISOString()},{onConflict:'user_id'});
+        if(saved.error)throw new HTTPError(503,'VIP 状态保存失败');
+        return {ok:true,is_vip:enabled};
       }
       if(action==='admin_set_ai_quota'){
         const target=str(body.user_id,36),remaining=body.remaining;

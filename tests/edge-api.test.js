@@ -8,23 +8,56 @@ import {normalizeKeywordPairs,validKeywordHierarchy,keywordFields} from '../supa
 import {requestModelJSON} from '../supabase/functions/_shared/model-json.js';
 import {normalizePaperJournal} from '../supabase/functions/_shared/journals.js';
 import {arxivID} from '../supabase/functions/_shared/publication.js';
+import {modelRequestBody,selectModelProvider} from '../supabase/functions/_shared/vip.js';
 
 const id='12345678-1234-1234-1234-123456789012';
 const source=stripTypeScriptTypes(fs.readFileSync(new URL('../supabase/functions/library-api/index.ts',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,''),{mode:'transform'});
-function fixture({modelStatus = 200, rateLimited = false, fullText='Unpublished manuscript on complex networks. '.repeat(1500)} = {}) {
-  let handler, attempts=0, saved;const inputs=[];
+function fixture({modelStatus = 200, rateLimited = false, vip=false, openAIKey='', vaultKey='', fullText='Unpublished manuscript on complex networks. '.repeat(1500)} = {}) {
+  let handler, attempts=0, saved, vaultReads=0;const inputs=[];
   const row={id,title:'Manuscript',full_text:fullText};
-  const service={rpc:async(name,args)=>({data:!(rateLimited&&args.bucket_key?.startsWith('ai:'))}),auth:{getUser:async token=>token==='test-token'?{data:{user:{id:'owner'}}}:{data:{user:null},error:Error('denied')}},from(table){assert.equal(table,'papers');return {select(){return this;},eq(key,value){if(key==='user_id')assert.equal(value,'owner');return this;},is(){return this;},maybeSingle:async()=>({data:row}),update(patch){saved=patch;return this;},single:async()=>({data:{...row,...saved}})};}};
+  const service={
+    async rpc(name,args){
+      if(name==='paper_atlas_vip_openai_key'){
+        vaultReads++;
+        return {data:vaultKey};
+      }
+      return {data:!(rateLimited&&args.bucket_key?.startsWith('ai:'))};
+    },
+    auth:{getUser:async token=>token==='test-token'?{data:{user:{id:'owner'}}}:{data:{user:null},error:Error('denied')}},
+    from(table){
+      if(table==='account_vip_memberships')return {select(){return this;},eq(key,value){assert.equal(key,'user_id');assert.equal(value,'owner');return this;},maybeSingle:async()=>({data:{enabled:vip}})};
+      assert.equal(table,'papers');return {select(){return this;},eq(key,value){if(key==='user_id')assert.equal(value,'owner');return this;},is(){return this;},maybeSingle:async()=>({data:row}),update(patch){saved=patch;return this;},single:async()=>({data:{...row,...saved}})};
+    }
+  };
   const pairs=[['domain','复杂网络'],['topic','同步'],['problem','结构重构'],['method','变分方法'],['method','数值模拟'],['phenomenon','稳定态'],['conclusion','稀疏恢复'],['conclusion','鲁棒性']].map(([kind,zh],n)=>({kind,zh,en:'term '+n,importance:100-n}));
-  const settings={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fake-service-key',LLM_API_KEY:'fake-llm-key'};
-  vm.runInNewContext(source,{Deno:{env:{get:key=>settings[key]},serve:fn=>{handler=fn;}},createClient:()=>service,system:analysisPrompt,keywordPrompt,validateAnalysis,normalizeKeywordPairs,validKeywordHierarchy,keywordFields,requestModelJSON,normalizePaperJournal,arxivID,literatureSearch:async payload=>({source:'Crossref',query:payload.query,results:[]}),URL,Request,Response,AbortSignal,DOMException,TextEncoder,crypto,console,
+  const settings={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fake-service-key',LLM_API_KEY:'fake-llm-key',OPENAI_API_KEY:openAIKey};
+  vm.runInNewContext(source,{Deno:{env:{get:key=>settings[key]},serve:fn=>{handler=fn;}},createClient:()=>service,system:analysisPrompt,keywordPrompt,validateAnalysis,normalizeKeywordPairs,validKeywordHierarchy,keywordFields,requestModelJSON,normalizePaperJournal,arxivID,selectModelProvider,modelRequestBody,literatureSearch:async payload=>({source:'Crossref',query:payload.query,results:[]}),chatAction:async({complete})=>({message:await complete([{role:'user',content:'Test'}])}),URL,Request,Response,AbortSignal,DOMException,TextEncoder,crypto,console,
     fetch:async(url,options)=>{
       if(url.endsWith('/models'))return Response.json({data:[{id:'deepseek-flash'}]});
-      assert(url.endsWith('/chat/completions'));const body=JSON.parse(options.body);assert.equal(body.temperature,0);attempts++;if(modelStatus!==200)return new Response('{}',{status:modelStatus,headers:{'Retry-After':'17'}});
-      inputs.push(JSON.parse(body.messages[1].content));assert.equal(body.max_tokens,16384);
+      const body=JSON.parse(options.body);
+      const isJSON=body.response_format?.type==='json_object';
+      const budget=isJSON?16384:8192;
+      if(vip){
+        assert.equal(url,'https://api.openai.com/v1/chat/completions');
+        assert.equal(options.headers.Authorization,'Bearer '+(openAIKey || vaultKey));
+        assert.equal(body.model,'gpt-5.4-mini');
+        assert.equal(body.max_completion_tokens,budget);
+        assert.equal(body.store,false);
+        for(const key of ['max_tokens','temperature','thinking'])assert(!Object.hasOwn(body,key));
+      }else{
+        assert.equal(url,'https://api.deepseek.com/chat/completions');
+        assert.equal(options.headers.Authorization,'Bearer fake-llm-key');
+        assert.equal(body.max_tokens,budget);
+        assert.equal(body.temperature,isJSON?0:undefined);
+        assert.equal(body.thinking.type,'disabled');
+      }
+      attempts++;
+      if(modelStatus!==200)return new Response('{}',{status:modelStatus,headers:{'Retry-After':'17'}});
+      if(!isJSON)return Response.json({choices:[{message:{content:'Test answer'}}]});
+      inputs.push(JSON.parse(body.messages[1].content));
       return Response.json({choices:[attempts===1?{finish_reason:'length',message:{content:'{"title":"paper","references":['}}:{finish_reason:'stop',message:{content:JSON.stringify({title:'Unpublished research',publication_status:'unpublished',authors:[{name:'Researcher'}],keyword_pairs:pairs,summary:'研究问题：重构网络。方法：变分方法。主要结论/现象：恢复稳定态网络。局限与待核验：未发表稿件。'})}}]});
     }});
-  return {request:(body,token='test-token')=>handler(new Request('https://project.supabase.co/functions/v1/library-api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})),inputs,get attempts(){return attempts;},get saved(){return saved;}};
+  return {request:(body,token='test-token')=>handler(new Request('https://project.supabase.co/functions/v1/library-api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})),inputs,get attempts(){return attempts;},get saved(){return saved;},get vaultReads(){return vaultReads;}};
 }
 test('long papers send only the first two pages to the model',async()=>{
  const sample='[Page 1]\nOpening page.\n[Page 2]\nSecond page.'+'乙'.repeat(18000)+'\n';
@@ -49,4 +82,31 @@ test('analysis admission limit preserves 429 and gives the queue a cooldown with
 test('model rate limiting keeps 429 status and Retry-After instead of converting it to a format failure', async () => {
   const f=fixture({modelStatus:429});const r=await f.request({action:'analyze',paper_id:id});
   assert.equal(r.status,429);assert.equal(r.headers.get('Retry-After'),'17');assert.equal(f.attempts,1);
+});
+
+test('VIP paper analysis uses GPT from Vault and reuses its credentials for JSON retries', async () => {
+  const f=fixture({vip:true,vaultKey:'synthetic-vault-key'});
+  const response=await f.request({action:'analyze',paper_id:id});
+  assert.equal(response.status,200);
+  assert.equal(f.vaultReads,1);
+  assert.equal(f.attempts,2);
+  assert.equal(f.saved.status,'ready');
+});
+
+test('chat uses authenticated membership and cannot switch providers via the request body', async () => {
+  for(const vip of [false,true]){
+    const f=fixture({vip,openAIKey:'synthetic-environment-key'});
+    const response=await f.request({action:'chat',is_vip:!vip,provider:vip?'deepseek':'openai'});
+    assert.deepEqual(await response.json(),{message:'Test answer'});
+    assert.equal(f.attempts,1);
+    assert.equal(f.vaultReads,0);
+  }
+});
+
+test('missing VIP credentials returns a configuration error without contacting another provider', async () => {
+  const f=fixture({vip:true});
+  const response=await f.request({action:'chat'});
+  assert.equal(response.status,503);
+  assert.match((await response.json()).error,/VIP.*GPT/);
+  assert.equal(f.attempts,0);
 });

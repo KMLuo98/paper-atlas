@@ -238,7 +238,7 @@ test('core author filtering counts a paper once even when it has several coautho
  assert.equal(d.querySelector('#graph-core-authors').getAttribute('aria-pressed'),'true');
 });
 
-test('settings switch between styles and show the existing cache count without a byte estimate', async()=>{
+test('settings switch styles and open the device cache on a separate page', async()=>{
  const f=fixture(360);
  f.context.location.hash='#/profile';
  await f.qa.render();
@@ -253,6 +253,10 @@ test('settings switch between styles and show the existing cache count without a
  assert.equal(f.document.documentElement.style.getPropertyValue('--glass-alpha'),'0.35');
  f.document.querySelector('[data-appearance-choice=classic]').onclick();
  assert(f.document.querySelector('.glass-settings').hidden);
+ assert.equal(f.document.querySelector('[data-device-cache]'),null);
+ await f.document.querySelector('[data-profile-nav=device-cache]').onclick();
+ assert.equal(f.context.location.hash,'#/device-cache');
+ assert.equal(f.document.querySelector('.settings-page h1').textContent,'设备缓存');
  f.context.libraryFiles=libraryFiles;
  f.context.local=f.context.settingsText;
  vm.runInContext(strip('../src/device-files-panel.js'),f.context);

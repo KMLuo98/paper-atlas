@@ -60,10 +60,10 @@ export function renderProfile({state, shell, icon, busy, modal, toast, refresh, 
           <input type="range" id="glass-transparency" min="0" max="100" value="${transparency}">
         </div>
       </section>
-      <section class="settings-card settings-panel settings-device-panel" data-device-cache></section>
-      <section class="settings-card settings-panel">
-        ${settingsSectionHeading(icon, 'cloud', t('连接与集成', 'Connections and integrations'))}
+      <section class="settings-card settings-panel settings-span">
+        ${settingsSectionHeading(icon, 'cloud', t('设备与连接', 'Device and connections'))}
         <div class="settings-options">
+          ${option(icon, 'files', t('设备缓存', 'Device cache'), {route:'device-cache', detail:t('离线阅读与本地 PDF 导入', 'Offline reading and local PDF import')})}
           ${option(icon, 'braces', t('API 与集成', 'API and integrations'), {route:'api', detail:t('访问令牌与接口文档', 'Access tokens and API documentation')})}
           ${option(icon, 'database', t('云端设置', 'Cloud settings'), {route:'settings', detail:t('Supabase 连接、模型与邮箱', 'Supabase connection, models and email')})}
         </div>

@@ -1,0 +1,60 @@
+.workspace-avatar-frame {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  border-radius: 50%;
+}
+
+.workspace-avatar-frame[data-vip-avatar]::before,
+.workspace-avatar-frame[data-vip-avatar]::after {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  content: '';
+}
+
+.workspace-avatar-frame[data-vip-avatar]::before {
+  inset: -2px;
+  border: 1.5px solid #c59033;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #fff1bf80, inset 0 0 0 1px #fff1bf70;
+}
+
+.workspace-avatar-frame[data-vip-avatar]::after {
+  inset: auto auto -3px 50%;
+  width: 6px;
+  height: 6px;
+  border: 1px solid #9b641b;
+  border-radius: 1px;
+  background: linear-gradient(135deg, #fff0ac, #cc9434 72%);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.admin-user-details {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.admin-user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-user-actions button {
+  margin: 0;
+}
+
+.vip-label {
+  display: inline-block;
+  margin-inline-start: .45em;
+  padding: .12em .52em;
+  border: 1px solid #bd8b3e;
+  border-radius: 999px;
+  background: #fff1ce;
+  color: #674614;
+  font-size: .75em;
+  font-weight: 700;
+}

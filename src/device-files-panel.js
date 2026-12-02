@@ -82,7 +82,7 @@ export function createDeviceFilesPanel({owner, project, papers, authors, profile
   function mount(root) {
     const id = owner(), device = deviceFor(id);
     if (!root || !device) return;
-    root.innerHTML = `${settingsSectionHeading(icon, 'files', local('设备缓存', 'Device cache'))}
+    root.innerHTML = `${settingsSectionHeading(icon, 'files', local('离线文件', 'Offline files'))}
       <p>${local('在此浏览器缓存 PDF 和补充材料，方便离线阅读。', 'Save PDFs and supplements in this browser for offline reading.')}</p>
       <div class="settings-cache-meter">
         <span data-cache-count role="status"></span>

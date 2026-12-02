@@ -1,7 +1,7 @@
 import {api, db} from './cloud.js';
 import {getLanguage} from './i18n.js';
 import {escapeHTML as e} from './core.js';
-export async function renderAdmin({state, shell, modal, busy, toast, go, render}) {
+export async function renderAdmin({state, shell, modal, busy, toast, go, render, updateVipStatus}) {
   if (!state.isAdmin) {shell('用户管理', '<div class="content"><h1>无权访问</h1><p>只有管理员能够访问用户管理。</p></div>'); return;}
   shell('用户管理', `<div class="content"><div class="eyebrow">ADMINISTRATION</div><h1 class="page-title">用户管理.</h1><p class="subtitle">管理用户及其云端论文，删除操作需要重新验证管理员密码。</p><section class="settings-card"><h3>${state.adminMustChange ? '首次登录：修改初始密码' : '修改管理员密码'}</h3>${state.adminMustChange ? '<p>修改初始密码后，才会开启用户和论文管理。</p>' : ''}<form id="admin-password"><label>当前密码<input name="current" type="password" autocomplete="current-password" required></label><label>新密码（至少10位）<input name="next" type="password" autocomplete="new-password" minlength="10" required></label><label>再次输入新密码<input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label><button type="submit" class="primary">修改密码并重新登录</button></form></section>${state.adminMustChange ? '' : '<section class="settings-card"><h3>新用户默认额度</h3><div id="signup-defaults">正在加载…</div></section><section class="settings-card"><h3>全部用户</h3><div id="admin-user-list">正在加载…</div></section><section class="settings-card"><h3 id="admin-paper-heading">用户的论文</h3><div id="admin-paper-list">请选择一位用户查看论文，包括其回收站记录。</div></section>'}</div>`);
   document.querySelector('#admin-password').onsubmit = event => {
@@ -28,7 +28,32 @@ export async function renderAdmin({state, shell, modal, busy, toast, go, render}
     usersPage = page; const target = document.querySelector('#admin-user-list'); if (!target) return;
     try {
       const result = await api('admin_users', {page});
-      target.innerHTML = `<div class="admin-table">${result.users.map(user => `<div class="api-key-row"><span><strong>${e(user.display_name || user.username)}</strong><br><small>${e(user.username)} · ${e(user.email)}</small><br><small>${l('当前用量','Current usage')}: ${gb(user.used_bytes||0)} / ${gb(user.quota_bytes??268435456)} GB</small><br><small>${l('AI 提问','AI questions')}: ${l('剩余','Remaining')} ${user.ai_questions_remaining??10} · ${l('已用','Used')} ${user.ai_questions_used??0}</small></span><button data-user-quota="${e(user.id)}">${l('调整配额','Adjust quota')}</button><button data-user-ai="${e(user.id)}">${l('调整提问次数','Adjust questions')}</button><button data-user-papers="${e(user.id)}">查看论文</button>${user.id !== state.user.id ? `<button class="danger" data-delete-user="${e(user.id)}">删除用户</button>` : '<small>当前管理员</small>'}</div>`).join('') || '<p>没有用户。</p>'}</div><div class="actions"><button id="users-prev" ${!page ? 'disabled' : ''}>上一页</button><span>第 ${page + 1} 页</span><button id="users-next" ${!result.has_more ? 'disabled' : ''}>下一页</button></div>`;
+      if (!target.isConnected) return;
+      const records = result.users.map(user => `<div class="api-key-row">
+        <span class="admin-user-details">
+          <strong>${e(user.display_name || user.username)}${user.is_vip ? '<span class="vip-label">VIP</span>' : ''}</strong>
+          <small>${e(user.username)} · ${e(user.email)}</small>
+          <small>${l('当前用量','Current usage')}: ${gb(user.used_bytes || 0)} / ${gb(user.quota_bytes ?? 268435456)} GB</small>
+          <small>${l('AI 提问','AI questions')}: ${l('剩余','Remaining')} ${user.ai_questions_remaining ?? 10} · ${l('已用','Used')} ${user.ai_questions_used ?? 0}</small>
+        </span>
+        <div class="admin-user-actions">
+          <button type="button" data-user-vip="${e(user.id)}">${user.is_vip ? l('关闭 VIP','Disable VIP') : l('开通 VIP','Enable VIP')}</button>
+          <button type="button" data-user-quota="${e(user.id)}">${l('调整配额','Adjust quota')}</button>
+          <button type="button" data-user-ai="${e(user.id)}">${l('调整提问次数','Adjust questions')}</button>
+          <button type="button" data-user-papers="${e(user.id)}">${l('查看论文','View papers')}</button>
+          ${user.id !== state.user.id ? `<button type="button" class="danger" data-delete-user="${e(user.id)}">${l('删除用户','Delete user')}</button>` : `<small>${l('当前管理员','Current administrator')}</small>`}
+        </div>
+      </div>`).join('');
+      target.innerHTML = `<div class="admin-table">${records || `<p>${l('没有用户。','No users.')}</p>`}</div><div class="actions"><button id="users-prev" ${!page ? 'disabled' : ''}>${l('上一页','Previous')}</button><span>${l('第 '+(page + 1)+' 页','Page '+(page + 1))}</span><button id="users-next" ${!result.has_more ? 'disabled' : ''}>${l('下一页','Next')}</button></div>`;
+      target.querySelectorAll('[data-user-vip]').forEach(button => button.onclick = () => {
+        const user = result.users.find(item => item.id === button.dataset.userVip);
+        return busy(button, async () => {
+          const result = await api('admin_set_vip', {user_id: user.id, enabled: !user.is_vip});
+          if (user.id === state.user?.id) updateVipStatus(result.is_vip);
+          toast(result.is_vip ? l('已开通 VIP','VIP enabled') : l('已关闭 VIP','VIP disabled'));
+          await loadUsers(usersPage);
+        });
+      });
       target.querySelector('#users-prev').onclick = () => loadUsers(page - 1); target.querySelector('#users-next').onclick = () => loadUsers(page + 1);
       target.querySelectorAll('[data-user-papers]').forEach(button => button.onclick = () => {selectedUser = result.users.find(user => user.id === button.dataset.userPapers); loadPapers(0);});
       target.querySelectorAll('[data-user-quota]').forEach(button=>button.onclick=()=>{

@@ -32,6 +32,7 @@ import './features.css';
 import './desktop-refinements.css';
 import './panel-layout.css';
 import './settings.css';
+import './vip.css';
 import {settingsText,settingsPageHeading,settingsSectionHeading} from './settings-view.js';
 import {mountAdaptiveToolbars} from './adaptive-toolbar.js';
 import {createDeviceFilesPanel} from './device-files-panel.js';
@@ -46,7 +47,7 @@ import { drawNetwork } from './network.js';
 
 const app=document.querySelector('#app');
 installHelpTooltips(document);
-const state={user:null,profile:null,papers:[],authorProfiles:null,demo:false,query:'',tab:'all',journal:'',journals:null,years:null,groupSize:2,sort:null,sortDirection:'desc',view:'list',selected:new Set(),tag:'',scope:null,loading:false,authMode:'login',avatarURL:null,batchBusy:false,isAdmin:false,adminMustChange:false};
+const state={user:null,profile:null,papers:[],authorProfiles:null,demo:false,query:'',tab:'all',journal:'',journals:null,years:null,groupSize:2,sort:null,sortDirection:'desc',view:'list',selected:new Set(),tag:'',scope:null,loading:false,authMode:'login',avatarURL:null,batchBusy:false,isAdmin:false,adminMustChange:false,isVip:false};
 const icon=(name,extra='')=>`<i data-lucide="${name}" class="icon ${extra}" aria-hidden="true"></i>`;
 const uiIcons=()=>createIcons({icons:{Languages,ArrowLeft,ArrowRight,ArrowUpRight,Bookmark,Braces,ChevronRight,CircleHelp,CircleUserRound,Clock3,Cloud,CloudUpload,Copy,Database,Download,ExternalLink,Files,FileText,FolderOpen,Image,Info,KeyRound,LibraryBig,Lightbulb,List,ListChecks,LogOut,MailCheck,Maximize,MoveUpRight,Plus,Quote,RefreshCw,RotateCcw,Scan,Search,SearchX,Settings2,ShieldCheck,Sparkles,SquarePen,Star,Tags,Trash2,Type,UsersRound,Waypoints,X,Ellipsis,LayoutGrid},attrs:{'aria-hidden':'true'}});
 let graphCleanup=null,readerCleanup=null,readerObjectURL=null,renderVersion=0;
@@ -59,6 +60,19 @@ const deviceFiles=createDeviceFilesPanel({
 });
 const {uploadDialog,analyzePaper,batchAnalyze}=createLibraryActions({state,modal,icon,busy,toast,refresh,render,go,uiIcons});
 function avatarMarkup(){return state.avatarURL&&!state.demo?'<img src="'+e(state.avatarURL)+'" alt="个人头像">':state.demo?'DE':e(personName().slice(0,2).toUpperCase());}
+
+function workspaceAvatar(header=false) {
+  const label=getLanguage()==='en'?'Personal settings':'个人设置';
+  return `<span class="workspace-avatar-frame" ${state.isVip?'data-vip-avatar title="VIP · GPT"':''}><button type="button" class="avatar${header?' header-avatar':''}" data-nav="profile" data-workspace-avatar aria-label="${label}">${avatarMarkup()}</button></span>`;
+}
+function updateVipStatus(enabled) {
+  state.isVip=enabled===true;
+  app.querySelectorAll('.workspace-avatar-frame').forEach(frame=>{
+    frame.toggleAttribute('data-vip-avatar',state.isVip);
+    if(state.isVip)frame.title='VIP · GPT';
+    else frame.removeAttribute('title');
+  });
+}
 function publicationLabel(p){return journalFull(p)||(p.publication_status==='unpublished'?'未发表':'待识别');}
 function keywordBadges(p,limit=window.matchMedia('(max-width:700px)').matches?2:6){const pairs=normalizeKeywordPairs(p.keyword_pairs);const words=pairs.length?pairs:(p.keywords||[]).filter(k=>/[\p{Script=Han}]/u.test(k)).map(zh=>({zh,en:''}));if(!words.length)return '<span class="muted">中文关键词待整理</span>';const badge=(k,i)=>'<span class="badge keyword-chip '+(i%3===1?'warm':'')+'" title="'+e(k.en)+'">'+e(getLanguage()==='en'&&k.en?k.en:k.zh)+'</span>';return words.slice(0,limit).map(badge).join('')+(words.length>limit?'<details class="keyword-more"><summary>+'+(words.length-limit)+'</summary><div class="keyword-popover">'+words.slice(limit).map(badge).join('')+'</div></details>':'');}
 
@@ -93,7 +107,7 @@ function brand(){return '<img class="brand-logo" src="./logo.png" alt=""><span c
 function orbit(){return `<svg viewBox="0 0 280 210" fill="none" aria-hidden="true"><ellipse cx="143" cy="107" rx="91" ry="64" transform="rotate(-32 143 107)" stroke="#7eaa80" stroke-dasharray="3 5"/><ellipse cx="143" cy="107" rx="66" ry="91" transform="rotate(-32 143 107)" stroke="#6b9874"/><path d="M60 137 143 107 220 62M143 107 170 181M143 107 83 42M143 107 221 141M83 42 220 62 221 141 170 181 60 137 83 42" stroke="#75a27a" stroke-width=".8"/><circle cx="143" cy="107" r="23" fill="#cfe5b3"/><path d="M133 115V97h11a6 6 0 0 1 0 12h-11m0-6h11" stroke="#30563a" stroke-width="2"/><circle cx="83" cy="42" r="8" fill="#a2be8d"/><circle cx="220" cy="62" r="12" fill="#8bab7d"/><circle cx="221" cy="141" r="7" fill="#c8ddab"/><circle cx="170" cy="181" r="10" fill="#7b9f70"/><circle cx="60" cy="137" r="12" fill="#b3cc98"/><circle cx="38" cy="60" r="3" fill="#71926e"/><circle cx="248" cy="178" r="3" fill="#92b183"/><circle cx="173" cy="18" r="3" fill="#92b183"/></svg>`;}
 function shell(title,body){const r=route(),papers=activePapers(),tags=[...new Set(papers.flatMap(p=>p.tags||[]))].slice(0,5);const used=state.storage?.used_bytes??state.papers.reduce((n,p)=>n+(p.file_size||0),0),quota=state.storage?.quota_bytes??268435456;
   const storagePercent=quota?Math.min(100,Math.max(0,used/quota*100)):0;
-  app.innerHTML=`<div class="shell"><aside class="sidebar" id="workspace-sidebar"><a class="brand" href="#/library" aria-label="Paper Atlas 首页">${brand()}</a><div class="workspace-label">YOUR WORKSPACE</div><nav aria-label="主导航">${[['library','library-big','全部文献',papers.length],['favorites','bookmark','我的收藏',papers.filter(p=>p.favorite).length],['author-directory','users-round','作者库'],['citations','waypoints','引文网络'],['research','sparkles','研究方向网络'],['authors','users-round','作者网络'],['literature-search','search','文献检索'],['traffic','info','流量统计'],['chat','sparkles','AI 对话分析']].map(([id,ic,label,count])=>`<button class="nav-link ${(r===id||(id==='library'&&r.startsWith('paper/'))||(id==='author-directory'&&r.startsWith('author/')))?'active':''}" data-nav="${id}">${icon(ic)}<span class="nav-label">${label}</span>${count!==undefined?`<span class="count">${count}</span>`:''}</button>`).join('')}</nav><hr class="nav-rule">${tags.map(t=>`<button class="tag-nav ${state.tag===t?'active':''}" data-tag="${e(t)}"><span class="dot"></span><span class="nav-label">${e(t)}</span></button>`).join('')}<div class="sidebar-bottom">${state.isAdmin?'<button class="nav-link" data-nav="admin">'+icon('shield-check')+'<span class="nav-label">用户管理</span></button>':''}<button class="nav-link ${r==='profile'?'active':''}" data-nav="profile">${icon('users-round')}<span class="nav-label">个人设置</span></button><button class="nav-link ${r==='trash'?'active':''}" data-nav="trash">${icon('trash-2')}<span class="nav-label">回收站</span></button><div class="storage-box"><div class="row"><span>云端文献空间</span>${icon('cloud')}</div><svg class="mobile-storage-ring" viewBox="0 0 36 36" role="img" aria-label="${getLanguage()==='en'?'Cloud storage used':'云端文献空间已用'} ${Math.round(storagePercent)}%"><circle cx="18" cy="18" r="13"/><circle class="mobile-storage-used" cx="18" cy="18" r="13" pathLength="100" stroke-dasharray="${storagePercent} 100" transform="rotate(-90 18 18)"/><text x="18" y="18" dominant-baseline="central" text-anchor="middle" aria-hidden="true">${Math.round(storagePercent)}%</text></svg><div class="storage-track"><div class="storage-fill" style="width:${Math.min(100,(quota?used/quota*100:100))}%"></div></div><small>${state.demo?'演示模式 · 文件未上传':`${(used/1024/1024).toFixed(1)} MB / ${quota<1073741824?(quota/1048576).toFixed(0)+' MB':(quota/1073741824).toFixed(2)+' GB'}`}</small></div><div class="profile"><button class="avatar" data-nav="profile" data-workspace-avatar aria-label="个人设置">${avatarMarkup()}</button><div><strong>${state.demo?'演示工作台':e(personName())}</strong><small>${state.demo?'Explore your next idea':'Personal workspace'}</small></div><button class="icon ghost" id="logout" title="${state.demo?'返回登录':'退出登录'}">${icon('log-out')}</button></div></div></aside><button type="button" class="panel-collapse workspace-sidebar-toggle" data-panel-control aria-controls="workspace-sidebar">${icon('chevron-right')}</button><button class="mobile-sidebar-scrim" type="button" aria-label="关闭侧栏" hidden></button><main class="main"><header class="topbar"><button class="mobile-sidebar-toggle icon ghost" type="button" aria-label="切换侧栏" aria-expanded="false">${icon('list')}</button><div class="breadcrumb"><span class="workspace-crumb">工作空间 ${icon('chevron-right')}</span> <b>${e(title)}</b></div><div class="top-actions"><button id="ai-assistant" class="ghost" aria-label="AI 助手" title="AI 助手">${icon('sparkles')}</button><button class="language-toggle" data-language-toggle type="button" aria-label="切换语言">English</button><span class="language-switch" data-language-control><button type="button" data-language-choice="zh" lang="zh-CN">中文</button><button type="button" data-language-choice="en" lang="en">EN</button></span><span class="cloud-status"><span class="dot"></span>${state.demo?'演示模式':configured?'云端已连接':'等待连接'}</span><button class="ghost mini-link" id="help">${icon('circle-help')} 使用指南</button><button class="avatar header-avatar" data-nav="profile" aria-label="个人设置">${avatarMarkup()}</button></div></header>${body}</main></div>`;
+  app.innerHTML=`<div class="shell"><aside class="sidebar" id="workspace-sidebar"><a class="brand" href="#/library" aria-label="Paper Atlas 首页">${brand()}</a><div class="workspace-label">YOUR WORKSPACE</div><nav aria-label="主导航">${[['library','library-big','全部文献',papers.length],['favorites','bookmark','我的收藏',papers.filter(p=>p.favorite).length],['author-directory','users-round','作者库'],['citations','waypoints','引文网络'],['research','sparkles','研究方向网络'],['authors','users-round','作者网络'],['literature-search','search','文献检索'],['traffic','info','流量统计'],['chat','sparkles','AI 对话分析']].map(([id,ic,label,count])=>`<button class="nav-link ${(r===id||(id==='library'&&r.startsWith('paper/'))||(id==='author-directory'&&r.startsWith('author/')))?'active':''}" data-nav="${id}">${icon(ic)}<span class="nav-label">${label}</span>${count!==undefined?`<span class="count">${count}</span>`:''}</button>`).join('')}</nav><hr class="nav-rule">${tags.map(t=>`<button class="tag-nav ${state.tag===t?'active':''}" data-tag="${e(t)}"><span class="dot"></span><span class="nav-label">${e(t)}</span></button>`).join('')}<div class="sidebar-bottom">${state.isAdmin?'<button class="nav-link" data-nav="admin">'+icon('shield-check')+'<span class="nav-label">用户管理</span></button>':''}<button class="nav-link ${['profile','device-cache','settings','api'].includes(r)?'active':''}" data-nav="profile">${icon('users-round')}<span class="nav-label">个人设置</span></button><button class="nav-link ${r==='trash'?'active':''}" data-nav="trash">${icon('trash-2')}<span class="nav-label">回收站</span></button><div class="storage-box"><div class="row"><span>云端文献空间</span>${icon('cloud')}</div><svg class="mobile-storage-ring" viewBox="0 0 36 36" role="img" aria-label="${getLanguage()==='en'?'Cloud storage used':'云端文献空间已用'} ${Math.round(storagePercent)}%"><circle cx="18" cy="18" r="13"/><circle class="mobile-storage-used" cx="18" cy="18" r="13" pathLength="100" stroke-dasharray="${storagePercent} 100" transform="rotate(-90 18 18)"/><text x="18" y="18" dominant-baseline="central" text-anchor="middle" aria-hidden="true">${Math.round(storagePercent)}%</text></svg><div class="storage-track"><div class="storage-fill" style="width:${Math.min(100,(quota?used/quota*100:100))}%"></div></div><small>${state.demo?'演示模式 · 文件未上传':`${(used/1024/1024).toFixed(1)} MB / ${quota<1073741824?(quota/1048576).toFixed(0)+' MB':(quota/1073741824).toFixed(2)+' GB'}`}</small></div><div class="profile">${workspaceAvatar()}<div><strong>${state.demo?'演示工作台':e(personName())}</strong><small>${state.demo?'Explore your next idea':'Personal workspace'}</small></div><button class="icon ghost" id="logout" title="${state.demo?'返回登录':'退出登录'}">${icon('log-out')}</button></div></div></aside><button type="button" class="panel-collapse workspace-sidebar-toggle" data-panel-control aria-controls="workspace-sidebar">${icon('chevron-right')}</button><button class="mobile-sidebar-scrim" type="button" aria-label="关闭侧栏" hidden></button><main class="main"><header class="topbar"><button class="mobile-sidebar-toggle icon ghost" type="button" aria-label="切换侧栏" aria-expanded="false">${icon('list')}</button><div class="breadcrumb"><span class="workspace-crumb">工作空间 ${icon('chevron-right')}</span> <b>${e(title)}</b></div><div class="top-actions"><button id="ai-assistant" class="ghost" aria-label="AI 助手" title="AI 助手">${icon('sparkles')}</button><button class="language-toggle" data-language-toggle type="button" aria-label="切换语言">English</button><span class="language-switch" data-language-control><button type="button" data-language-choice="zh" lang="zh-CN">中文</button><button type="button" data-language-choice="en" lang="en">EN</button></span><span class="cloud-status"><span class="dot"></span>${state.demo?'演示模式':configured?'云端已连接':'等待连接'}</span><button class="ghost mini-link" id="help">${icon('circle-help')} 使用指南</button>${workspaceAvatar(true)}</div></header>${body}</main></div>`;
   const sidebarToggle=app.querySelector('.mobile-sidebar-toggle'),scrim=app.querySelector('.mobile-sidebar-scrim'),shellRoot=app.querySelector('.shell');
   sidebarToggle.setAttribute('aria-controls','workspace-sidebar');
   const desktopToggle=app.querySelector('.workspace-sidebar-toggle');
@@ -320,6 +334,19 @@ function renderSettings(){
   bindSettingsBack();
 }
 
+function renderDeviceCache() {
+  const title = settingsText('设备缓存', 'Device cache');
+  shell(title, `<div class="content settings-page">
+    ${settingsPageHeading(title, {back:settingsBackButton()})}
+    <div class="settings-grid">
+      <section class="settings-card settings-panel settings-device-panel settings-span" data-device-cache></section>
+    </div>
+  </div>`);
+  bindSettingsBack();
+  deviceFiles.mount(app.querySelector('[data-device-cache]'));
+  uiIcons();
+}
+
 async function renderAPI(version){
   const t = settingsText;
   const title = t('API 与集成', 'API and integrations');
@@ -447,13 +474,15 @@ async function syncDeviceLibrary() {
 async function refresh() {
   const owner = state.user?.id;
   if (!db || !owner) return false;
-  const [library, storage, management] = await Promise.allSettled([syncDeviceLibrary(), api('storage_status'), api('admin_status')]);
+  const management = api('admin_status').then(result => {
+    if (state.user?.id !== owner) return;
+    state.isAdmin = result.is_admin;
+    state.adminMustChange = result.must_change_password;
+    updateVipStatus(result.is_vip);
+  });
+  const [library, storage] = await Promise.allSettled([syncDeviceLibrary(), api('storage_status'), management]);
   if (state.user?.id !== owner) return false;
   if (storage.status === 'fulfilled') state.storage = storage.value;
-  if (management.status === 'fulfilled') {
-    state.isAdmin = management.value.is_admin;
-    state.adminMustChange = management.value.must_change_password;
-  }
   if (library.status === 'rejected') {
     if (!librarySnapshot) throw library.reason;
     return false;
@@ -483,7 +512,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && Date.now() - lastSyncCheck > 30000) scheduleDeviceSync();
 });
 window.addEventListener('online', () => scheduleDeviceSync(0));
-async function render(){const version=++renderVersion;authorUI.stopWatchingPhotos?.();graphCleanup?.destroy();graphCleanup=null;readerCleanup?.();readerCleanup=null;if(readerObjectURL){URL.revokeObjectURL(readerObjectURL);readerObjectURL=null;}const r=route();if(state.user&&state.isAdmin&&state.adminMustChange&&r!=='admin'){go('admin');return;}if(r==='login'||(!state.user&&!state.demo&&r!=='settings')){renderAuth();return;}if(r==='settings'){renderSettings();return;}if(r==='admin'){await renderAdmin({state,shell,modal,busy,toast,go,render});return;}if(r==='profile'){renderProfile({state,shell,icon,busy,modal,toast,refresh,render,go});deviceFiles.mount(document.querySelector('[data-device-cache]'));uiIcons();return;}if(r==='api'){await renderAPI(version);return;}if(r==='traffic'){renderTrafficUsage({shell,api});return;}if(r==='trash'){renderTrash();return;}if(r==='author-directory'){await authorUI.renderList(()=>version===renderVersion);return;}if(r.startsWith('author/')){await authorUI.renderDetail(decodeURIComponent(r.slice(7)),()=>version===renderVersion);return;}if(r==='chat'){shell('AI 对话分析','<div class="content chat-page"><div id="chat-page-root"></div></div>');await chatUI.mount(document.querySelector('#chat-page-root'));return;}if(r==='literature-search'){renderLiteratureSearch();return;}if(r==='citations'||r==='authors'||r==='research'){if(location.hash.includes('scope=selected')&&state.scope===null){try{state.scope=JSON.parse(sessionStorage.getItem('pa-network-scope')||'null');}catch{state.scope=null;}}const profiles=r==='authors'?await authorUI.networkProfiles().catch(err=>{fail(err);return [];}):[];if(version===renderVersion)renderNetwork(r,profiles);return;}if(r.startsWith('paper/')){await renderReader(decodeURIComponent(r.slice(6)),version);return;}if(r==='favorites')state.tab='favorites';renderLibrary();}
+async function render(){const version=++renderVersion;authorUI.stopWatchingPhotos?.();graphCleanup?.destroy();graphCleanup=null;readerCleanup?.();readerCleanup=null;if(readerObjectURL){URL.revokeObjectURL(readerObjectURL);readerObjectURL=null;}const r=route();if(state.user&&state.isAdmin&&state.adminMustChange&&r!=='admin'){go('admin');return;}if(r==='login'||(!state.user&&!state.demo&&r!=='settings')){renderAuth();return;}if(r==='settings'){renderSettings();return;}if(r==='admin'){await renderAdmin({state,shell,modal,busy,toast,go,render,updateVipStatus});return;}if(r==='profile'){renderProfile({state,shell,icon,busy,modal,toast,refresh,render,go});uiIcons();return;}if(r==='device-cache'){renderDeviceCache();return;}if(r==='api'){await renderAPI(version);return;}if(r==='traffic'){renderTrafficUsage({shell,api});return;}if(r==='trash'){renderTrash();return;}if(r==='author-directory'){await authorUI.renderList(()=>version===renderVersion);return;}if(r.startsWith('author/')){await authorUI.renderDetail(decodeURIComponent(r.slice(7)),()=>version===renderVersion);return;}if(r==='chat'){shell('AI 对话分析','<div class="content chat-page"><div id="chat-page-root"></div></div>');await chatUI.mount(document.querySelector('#chat-page-root'));return;}if(r==='literature-search'){renderLiteratureSearch();return;}if(r==='citations'||r==='authors'||r==='research'){if(location.hash.includes('scope=selected')&&state.scope===null){try{state.scope=JSON.parse(sessionStorage.getItem('pa-network-scope')||'null');}catch{state.scope=null;}}const profiles=r==='authors'?await authorUI.networkProfiles().catch(err=>{fail(err);return [];}):[];if(version===renderVersion)renderNetwork(r,profiles);return;}if(r.startsWith('paper/')){await renderReader(decodeURIComponent(r.slice(6)),version);return;}if(r==='favorites')state.tab='favorites';renderLibrary();}
 function goBack(fallback){
   if(history.state?.paFrom)history.back();else go(fallback);
 }
@@ -520,7 +549,7 @@ function leaveWorkspace() {
   authorUI.reset?.();
   chatUI.reset();
   librarySnapshot = undefined;
-  Object.assign(state, {user:null, papers:[], authorProfiles:null, isAdmin:false, adminMustChange:false, profile:null, avatarURL:null});
+  Object.assign(state, {user:null, papers:[], authorProfiles:null, isAdmin:false, adminMustChange:false, isVip:false, profile:null, avatarURL:null});
   state.selected.clear();
 }
 async function init() {
@@ -553,7 +582,7 @@ async function init() {
     await render();
     libraryIntro.ready();
   }
-  const shownVersion = renderVersion, shownSnapshot = librarySnapshot;
+  const shownVersion = renderVersion, shownSnapshot = librarySnapshot, shownIsAdmin = state.isAdmin;
   let synced = false;
   if (!offlineUser) {
     try {synced = await refresh();} catch (error) {toast('读取云端文献失败：'+error.message);}
@@ -561,7 +590,7 @@ async function init() {
   if (state.user?.id !== user.id) return;
   if (state.isAdmin && state.adminMustChange && route() !== 'admin') {
     await go('admin',{replace:true});
-  } else if (!cached || (shownVersion === renderVersion && synced && shownSnapshot !== librarySnapshot && ['library','favorites','author-directory'].includes(route()))) {
+  } else if (!cached || (shownVersion === renderVersion && (shownIsAdmin !== state.isAdmin || (synced && shownSnapshot !== librarySnapshot && ['library','favorites','author-directory'].includes(route()))))) {
     await render();
   }
   if (synced) repairLibrary().catch(fail);

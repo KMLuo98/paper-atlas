@@ -15,6 +15,7 @@ import {relationshipPrompt,validateRelationship} from '../_shared/relationship.j
 import {normalizeORCID,sameAuthor} from '../_shared/author-identity.js';
 import {normalizePaperJournal} from '../_shared/journals.js';
 import {adminAction} from '../_shared/admin.js';
+import {modelRequestBody,selectModelProvider} from '../_shared/vip.js';
 import {analysisPrompt as system, keywordPrompt, validateAnalysis} from '../_shared/analysis.js';
 import {normalizeKeywordPairs, validKeywordHierarchy, keywordFields} from '../_shared/paper-details.js';
 import {requestModelJSON} from '../_shared/model-json.js';
@@ -39,16 +40,48 @@ async function probeModel(){
   const result={reachable:response.ok,model_available:available,status};probeCache={at:Date.now(),result};return result;
 }
 async function limit(bucket:string,max:number,seconds=60){const {data,error}=await service.rpc('consume_rate_limit',{bucket_key:bucket,maximum:max,window_seconds:seconds});if(error)throw new HTTPError(503,'限流服务暂不可用');if(!data)throw new HTTPError(429,'请求过于频繁，队列将等待后继续',seconds+1);}
-async function model(system:string,input:unknown,json=false,maxTokens=8192){
-  const key=env('LLM_API_KEY')||env('DEEPSEEK_API_KEY'),name=env('LLM_MODEL')||'deepseek-flash';if(!key)throw new HTTPError(503,'尚未配置服务端 LLM_API_KEY（或 DEEPSEEK_API_KEY）');
-  const base=env('LLM_BASE_URL')||'https://api.deepseek.com';if(!base.startsWith('https://'))throw new HTTPError(503,'模型服务必须使用 HTTPS');
-  const request=async(prompt:string)=>{
-    const response=await fetch(base.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({model:name,...(new URL(base).hostname==='api.deepseek.com'?{thinking:{type:'disabled'}}:{}),messages:[{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}],...(json?{response_format:{type:'json_object'}}:{}),max_tokens:maxTokens,...(json?{temperature:0}:{})}),signal:AbortSignal.timeout(100000)});
-    if(response.status===429){const seconds=Math.max(1,Math.min(180,Number(response.headers.get('Retry-After'))||61));await response.body?.cancel();throw new HTTPError(429,'模型服务繁忙，队列将等待后继续',seconds);}if(!response.ok){await response.body?.cancel();throw new HTTPError(502,`模型服务请求失败（${response.status}），请检查密钥、余额与模型名称`);}
+function requestModels(userId:string) {
+  let providerPromise:ReturnType<typeof selectModelProvider>|undefined;
+  async function complete(messages:unknown[], json=false, maxTokens=8192) {
+    const provider=await (providerPromise??=selectModelProvider(service,userId,env,HTTPError));
+    const response=await fetch(provider.base.replace(/\/$/,'')+'/chat/completions',{
+      method:'POST',
+      headers:{Authorization:`Bearer ${provider.key}`,'Content-Type':'application/json'},
+      body:JSON.stringify(modelRequestBody(provider,messages,{json,maxTokens})),
+      redirect:'error',
+      signal:AbortSignal.timeout(100000)
+    });
+    if(response.status===429){
+      const seconds=Math.max(1,Math.min(180,Number(response.headers.get('Retry-After'))||61));
+      await response.body?.cancel();
+      throw new HTTPError(429,'模型服务繁忙，队列将等待后继续',seconds);
+    }
+    if(!response.ok){
+      await response.body?.cancel();
+      const label=provider.openAI?'VIP GPT':'模型服务';
+      throw new HTTPError(502,`${label}请求失败（${response.status}），请检查密钥、余额与模型名称`);
+    }
     return response.json();
+  }
+  return {
+    async model(system:string,input:unknown,json=false,maxTokens=8192){
+      const request=(prompt:string)=>complete([{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}],json,maxTokens);
+      if(json){
+        try{return await requestModelJSON(request,system,{onInvalid:details=>console.warn('model_json_invalid',JSON.stringify(details))});}
+        catch(error){
+          if(error instanceof HTTPError)throw error;
+          if(error instanceof Error&&error.name==='AbortError')throw error;
+          throw new HTTPError(502,error instanceof Error?error.message:'模型返回的 JSON 无效，请重试');
+        }
+      }
+      const result=await request(system),content=result.choices?.[0]?.message?.content;
+      if(!content)throw new HTTPError(502,'模型没有返回可用结果');
+      return content;
+    },
+    async completeChat(messages:unknown[]){
+      return (await complete(messages)).choices?.[0]?.message?.content;
+    }
   };
-  if(json){try{return await requestModelJSON(request,system,{onInvalid:details=>console.warn('model_json_invalid',JSON.stringify(details))});}catch(error){if(error instanceof HTTPError)throw error;if(error instanceof Error&&error.name==='AbortError')throw error;throw new HTTPError(502,error instanceof Error?error.message:'模型返回的 JSON 无效，请重试');}}
-  const result=await request(system),content=result.choices?.[0]?.message?.content;if(!content)throw new HTTPError(502,'模型没有返回可用结果');return content;
 }
 Deno.serve(async(req:Request)=>{
   const origin=req.headers.get('Origin')||'';
@@ -97,6 +130,7 @@ Deno.serve(async(req:Request)=>{
     await limit('api:'+userId,60);
     const readActions=['list','get','download','citations','network'];if(external&&!readActions.includes(action))throw new HTTPError(403,'此令牌仅允许读取文献');
     if(action.startsWith('admin_'))return json(await adminAction({service,userId,action,body,limit,createAuth:()=>createClient(env('SUPABASE_URL'),env('SUPABASE_ANON_KEY'),{auth:{persistSession:false,autoRefreshToken:false}}),HTTPError}));
+    const {model,completeChat}=requestModels(userId);
     async function ownPaper(id:unknown,columns=metadataColumns){if(typeof id!=='string'||!/^[0-9a-f-]{36}$/i.test(id))throw new HTTPError(400,'无效文献 ID');const {data,error}=await service.from('papers').select(columns).eq('id',id).eq('user_id',userId).is('deleted_at',null).maybeSingle();if(error)throw new HTTPError(503,'文献读取失败');if(!data)throw new HTTPError(404,'文献不存在或无权访问');return normalizePaperJournal(data) as any;}
     async function allPapers(){const result:any[]=[];for(let start=0;;start+=500){const {data,error}=await service.from('papers').select(metadataColumns).eq('user_id',userId).is('deleted_at',null).order('id').range(start,start+499);if(error)throw new HTTPError(503,'文献读取失败');result.push(...data.map(normalizePaperJournal));if(data.length<500)return result;}}
     if(action.startsWith('author_'))return json(await authorAction({service,userId,body,allPapers,model,limit,discoverInformation:(person:unknown,options:object)=>discoverAuthorInformation(person,parseHTML,{...options,toPinyin:(name:string)=>pinyin(name,{type:'array',toneType:'none',surname:'head'})}),discoverPhotos:(person:unknown,options:unknown)=>discoverAuthorPhotos(person,parseHTML,options),HTTPError}));
@@ -117,8 +151,7 @@ Deno.serve(async(req:Request)=>{
     }
     if(action==='chat'||action==='clear_chat'||action==='delete_chat'){
       await limit('chat:'+userId,20,3600);
-      const complete=async(messages:unknown[])=>{const key=env('LLM_API_KEY')||env('DEEPSEEK_API_KEY');if(!key)throw new HTTPError(503,'尚未配置模型密钥');const base=env('LLM_BASE_URL')||'https://api.deepseek.com';if(!base.startsWith('https://'))throw new HTTPError(503,'模型服务必须使用 HTTPS');const response=await fetch(base.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({model:env('LLM_MODEL')||'deepseek-flash',messages,max_tokens:8192,...(new URL(base).hostname==='api.deepseek.com'?{thinking:{type:'disabled'}}:{})}),signal:AbortSignal.timeout(100000)});if(!response.ok){await response.body?.cancel();throw new HTTPError(502,`模型请求失败（${response.status}）`);}return (await response.json()).choices?.[0]?.message?.content;};
-      return json(await chatAction({service,userId,body,allPapers,complete,HTTPError}));
+      return json(await chatAction({service,userId,body,allPapers,complete:completeChat,HTTPError}));
     }
     if(action==='change_password'){
       await limit('password:'+userId,5,3600);const invalid=passwordError(body.current_password,body.new_password,body.confirmation);if(invalid)throw new HTTPError(400,invalid);
