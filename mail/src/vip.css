@@ -1,0 +1,11 @@
+.vip-profile-avatar{position:relative;display:inline-flex;flex:none;align-items:center;justify-content:center;overflow:visible;vertical-align:middle}
+.vip-profile-avatar>.avatar{margin:0;flex:none}
+.sidebar .profile-chip>.vip-profile-avatar>.avatar{display:inline-flex}
+.vip-profile-avatar.is-vip::before{content:"";position:absolute;inset:-3px;border:1.75px solid #cba64e;border-radius:50%;box-shadow:0 0 0 1px rgb(255 241 202 / .8);pointer-events:none;z-index:1}
+.vip-avatar-diamond{position:absolute;width:14px;height:12px;left:50%;bottom:-4px;transform:translateX(-50%);z-index:2;pointer-events:none;filter:drop-shadow(0 1px 1px rgb(105 73 12 / .12))}
+.topbar-profile{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;flex:none;margin-left:3px}
+.topbar-profile .avatar{width:32px;height:32px;font-size:13px}
+.sidebar .profile-chip>.vip-profile-avatar{opacity:1;visibility:visible;transition:opacity 140ms ease 70ms,transform 240ms cubic-bezier(.4,0,.2,1),visibility 0s;transform:translateX(0)}
+@media(min-width:701px){.sidebar[data-collapsed] .profile-chip>.vip-profile-avatar{opacity:0;visibility:hidden;pointer-events:none;transform:translateX(-4px);transition:opacity 90ms ease,transform 240ms cubic-bezier(.4,0,.2,1),visibility 0s 90ms}}
+@media(max-width:700px){.topbar-right{gap:7px}.topbar-profile{width:36px;height:42px;margin-left:0}.topbar-profile .avatar{width:29px;height:29px}.topbar-profile .vip-avatar-diamond{width:11px;height:10px;bottom:-4px}}
+@media(prefers-reduced-motion:reduce){.sidebar .profile-chip>.vip-profile-avatar{transition:none!important}}

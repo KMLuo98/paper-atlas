@@ -13,7 +13,14 @@ export async function managementAction({service,user,action,b,checked,rate,HTTPE
  if(action==='admin_mail_users'){
   const offset=Math.max(0,Number(b.offset)||0),users=await checked(service.from('profiles').select('id,username,email,display_name,created_at').order('created_at',{ascending:false}).range(offset,offset+99));
   const ids=users.map(p=>p.id),accounts=ids.length?await checked(service.from('mail_accounts').select('user_id,email').in('user_id',ids).order('created_at').order('id')):[],admins=await checked(service.from('admin_users').select('user_id'));
-  const a=await sender();return {users:users.map(p=>({...p,primary_email:accounts.find(a=>a.user_id===p.id)?.email||p.email,is_admin:admins.some(a=>a.user_id===p.id)})),has_more:users.length===100,sender:a?{email:a.email,smtp_host:a.config.smtp_host,username:a.config.username}:null};
+  const members=ids.length?await checked(service.from('account_vip_memberships').select('user_id,enabled').in('user_id',ids)):[];
+  const a=await sender();return {users:users.map(p=>({...p,primary_email:accounts.find(a=>a.user_id===p.id)?.email||p.email,is_admin:admins.some(a=>a.user_id===p.id),is_vip:members.some(v=>v.user_id===p.id&&v.enabled===true)})),has_more:users.length===100,sender:a?{email:a.email,smtp_host:a.config.smtp_host,username:a.config.username}:null};
+ }
+ if(action==='admin_mail_vip'){
+  if(typeof b.enabled!=='boolean')throw new HTTPError(400,'VIP 状态无效');
+  await rate('admin-vip:'+user,60,3600);const target=await profile(b.user_id);
+  await checked(service.from('account_vip_memberships').upsert({user_id:target.id,enabled:b.enabled,updated_at:new Date().toISOString()},{onConflict:'user_id'}));
+  return {user_id:target.id,is_vip:b.enabled};
  }
  if(action==='admin_mail_sender'){
   await rate('admin-sender:'+user,10,600);const old=await sender(),address=email(b.email),host=hostname(b.smtp_host),password=clean(b.password,1024);

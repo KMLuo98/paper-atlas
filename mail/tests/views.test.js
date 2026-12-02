@@ -7,9 +7,10 @@ import vm from 'node:vm';
 import {esc,initials,fmtDate,bytes,fuzzy,countRows} from '../src/core.js';
 import {categorySignature} from '../../supabase/functions/mail-api/classification.js';
 import {scheduledDraftAt} from '../src/draft-schedule.js';
+import {vipAvatarHTML} from '../src/vip.js';
 import {localizedOrganization} from '../../supabase/functions/mail-api/contact-enrichment.js';
 const source=readFileSync(new URL('../src/main.js',import.meta.url),'utf8');
-function harness(){const context={academicEnabled:()=>false,localizedOrganization,scheduledDraftAt,COLUMN_LIMITS,defaultMailLayout,readMailLayout,writeMailLayout,resizeMailColumn,mailLayoutStyle,contactEmails,contactLetter,sortedContacts,MailListCache,sessionStorage:null,esc,initials,fmtDate,bytes,fuzzy,countRows,Set,crypto,document:{documentElement:{dataset:{mailSidebar:'expanded'}}},window:{scrollTo(){}},createIcons(){}};const code=source.slice(0,source.indexOf("document.addEventListener('click'")).replace(/^import .*;\r?\n/gm,'').replace(/^const icons=.*;\r?\n/m,'');vm.runInNewContext(code+'\nglobalThis.state=S;globalThis.views={sidebar,mailListHTML,draftsHTML,readerHTML,contactsHTML};',context);return context;}
+function harness(){const context={vipAvatarHTML,academicEnabled:()=>false,localizedOrganization,scheduledDraftAt,COLUMN_LIMITS,defaultMailLayout,readMailLayout,writeMailLayout,resizeMailColumn,mailLayoutStyle,contactEmails,contactLetter,sortedContacts,MailListCache,sessionStorage:null,esc,initials,fmtDate,bytes,fuzzy,countRows,Set,crypto,document:{documentElement:{dataset:{mailSidebar:'expanded'}}},window:{scrollTo(){}},createIcons(){}};const code=source.slice(0,source.indexOf("document.addEventListener('click'")).replace(/^import .*;\r?\n/gm,'').replace(/^const icons=.*;\r?\n/m,'');vm.runInNewContext(code+'\nglobalThis.state=S;globalThis.views={sidebar,mailListHTML,draftsHTML,readerHTML,contactsHTML};',context);return context;}
 
 test('scheduled remote drafts show a clock and Beijing delivery time in the list and reader',()=>{
  const h=harness(),s=h.state;s.view='drafts';s.accounts=[{id:'a',provider:'imap',email:'me@example.edu',label:'学校',color:'#638b82',config:{imap_host:'imap.exmail.qq.com'}}];
