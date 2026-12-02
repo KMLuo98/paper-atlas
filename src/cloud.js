@@ -1,12 +1,18 @@
 import { createClient } from '@supabase/supabase-js';
-import { projectConfig } from './project-config.js';
+import { archiveProjectURL, projectConfig } from './project-config.js';
 import {databaseJSON} from '../supabase/functions/_shared/text.js';
 import {normalizePaperJournal} from './core.js';
 import {createAuthSessionStorage,invokeWithSessionRetry,apiFailure} from './auth-request.js';
 import {normalizeDOI} from '../supabase/functions/_shared/publication.js';
 import {createDeviceLibrary} from './device-library.js';
 import {PAPER_LIST_COLUMNS} from './library-sync.js';
-const saved = (()=>{try{return JSON.parse(localStorage.getItem('pa-cloud')||'{}');}catch{return {};}})();
+const saved = (() => {
+  try {
+    const config = JSON.parse(localStorage.getItem('pa-cloud') || '{}');
+    const url = typeof config?.url === 'string' ? config.url.replace(/\/+$/, '') : '';
+    return url && url !== archiveProjectURL ? config : {};
+  } catch { return {}; }
+})();
 export const cloudConfig={url:import.meta.env.VITE_SUPABASE_URL||saved.url||projectConfig.url,key:import.meta.env.VITE_SUPABASE_ANON_KEY||saved.key||projectConfig.key};
 export const configured=Boolean(cloudConfig.url&&cloudConfig.key);
 const sessionKey=configured?'sb-'+new URL(cloudConfig.url).hostname.split('.')[0]+'-auth-token':'';
