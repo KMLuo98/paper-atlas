@@ -1,3 +1,4 @@
+import {publicTrafficReport} from '../_shared/traffic-usage.js';
 import {paperStoragePaths} from '../_shared/paper-files.js';
 import {discoverAuthorInformation} from '../_shared/author-information.js';
 import {pinyin} from 'npm:pinyin-pro@3.29.5';
@@ -100,6 +101,7 @@ Deno.serve(async(req:Request)=>{
     async function allPapers(){const result:any[]=[];for(let start=0;;start+=500){const {data,error}=await service.from('papers').select(metadataColumns).eq('user_id',userId).is('deleted_at',null).order('id').range(start,start+499);if(error)throw new HTTPError(503,'文献读取失败');result.push(...data.map(normalizePaperJournal));if(data.length<500)return result;}}
     if(action.startsWith('author_'))return json(await authorAction({service,userId,body,allPapers,model,limit,discoverInformation:(person:unknown,options:object)=>discoverAuthorInformation(person,parseHTML,{...options,toPinyin:(name:string)=>pinyin(name,{type:'array',toneType:'none',surname:'head'})}),discoverPhotos:(person:unknown,options:unknown)=>discoverAuthorPhotos(person,parseHTML,options),HTTPError}));
     if(action==='list'){const limitN=Math.max(1,Math.min(200,Math.floor(Number(body.limit)||50))),offset=Math.max(0,Math.floor(Number(body.offset)||0));const filtered=searchPapers(await allPapers(),str(body.query,200));return json({papers:filtered.slice(offset,offset+limitN),total:filtered.length,limit:limitN,offset});}
+    if(action==='traffic_usage')return json({projects:publicTrafficReport(env('PAPER_ATLAS_EGRESS_REPORT'))});
     if(action==='storage_status'){const [storage,ai]=await Promise.all([service.rpc('account_storage_stats',{target_ids:[userId]}),service.rpc('account_ai_stats',{target_ids:[userId]})]);if(storage.error||ai.error)throw new HTTPError(503,'账户额度读取失败');return json({...storage.data?.[0],...ai.data?.[0]});}
     if(action==='get')return json({paper:await ownPaper(body.paper_id)});
     if(action==='download'){const p=await ownPaper(body.paper_id,'id,title,journal,journal_abbr,published_at,publication_status,file_path');const {data,error}=await service.storage.from('papers').createSignedUrl(p.file_path,300,{download:filename(p)});if(error)throw new HTTPError(503,'无法生成文件下载地址');return json({url:data.signedUrl,expires_in:300,filename:filename(p)});}

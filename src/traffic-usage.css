@@ -1,0 +1,27 @@
+[data-traffic-usage] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.traffic-usage-card {
+  align-self: start;
+}
+
+.traffic-usage-card a {
+  display: inline-block;
+  margin-top: 1rem;
+}
+
+.traffic-usage-row {
+  display: grid;
+  gap: .35rem;
+  padding: .6rem 0;
+}
+
+.traffic-usage-row progress {
+  width: 100%;
+  height: .55rem;
+  accent-color: currentColor;
+}

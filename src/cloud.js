@@ -4,6 +4,8 @@ import {databaseJSON} from '../supabase/functions/_shared/text.js';
 import {normalizePaperJournal} from './core.js';
 import {createAuthSessionStorage,invokeWithSessionRetry,apiFailure} from './auth-request.js';
 import {normalizeDOI} from '../supabase/functions/_shared/publication.js';
+import {createDeviceLibrary} from './device-library.js';
+import {PAPER_LIST_COLUMNS} from './library-sync.js';
 const saved = (()=>{try{return JSON.parse(localStorage.getItem('pa-cloud')||'{}');}catch{return {};}})();
 export const cloudConfig={url:import.meta.env.VITE_SUPABASE_URL||saved.url||projectConfig.url,key:import.meta.env.VITE_SUPABASE_ANON_KEY||saved.key||projectConfig.key};
 export const configured=Boolean(cloudConfig.url&&cloudConfig.key);
@@ -11,14 +13,35 @@ const sessionKey=configured?'sb-'+new URL(cloudConfig.url).hostname.split('.')[0
 const sessionStore=configured?createAuthSessionStorage(localStorage,sessionStorage,sessionKey):null;
 export const db=configured?createClient(cloudConfig.url,cloudConfig.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storageKey:sessionKey,storage:sessionStore}}):null;
 export const rememberSession=value=>sessionStore?.remember(value);
+export function savedSessionUser() {
+  try {
+    const session = JSON.parse(sessionStore?.getItem(sessionKey) || 'null');
+    return session?.access_token && session?.refresh_token && session?.user?.id ? session.user : null;
+  } catch {return null;}
+}
+const deviceLibraries = new Map();
+export function deviceLibrary(owner) {
+  if (!owner || !db) return null;
+  if (!deviceLibraries.has(owner)) deviceLibraries.set(owner, createDeviceLibrary({db, project: cloudConfig.url, owner}));
+  return deviceLibraries.get(owner);
+}
+export function forgetDeviceLibrary(owner) {
+  if (!owner || !db) return;
+  const device = deviceLibrary(owner);
+  deviceLibraries.delete(owner);
+  return device.clear();
+}
+export function libraryChanged() {
+  globalThis.document?.dispatchEvent(new Event('pa-library-write'));
+}
 export async function api(action,payload={}) {
   if(!db)throw new Error('请先在云端设置中连接 Supabase 项目');
   const {data,error}=await invokeWithSessionRetry(db,{body:{action,...payload}});
   if(error)throw await apiFailure(error);
   if(data?.error)throw new Error(data.error);
+  if (data?.paper?.id || (action === 'refresh_publications' && data?.papers?.length) ||
+      (action.startsWith('author_') && data?.profile?.id)) libraryChanged();
   return data;
 }
-export async function loadPapers(){const papers=[];for(let offset=0;;offset+=250){const {data,error}=await db.from('papers').select('supplementary_files,references_edited_at,id,title,journal,journal_abbr,published_at,doi,volume,issue,pages,authors,keywords,keyword_pairs,keywords_edited_at,publication_status,tags,search_terms,references,summary,file_path,file_size,original_filename,favorite,status,analysis_error,analysis_coverage,analyzed_at,deleted_at,created_at,updated_at,citation_count,citation_source,citation_url,citation_checked_at,arxiv_id,arxiv_date,preprint_url,publication_lookup_at,publication_lookup_status').order('created_at',{ascending:false}).order('id').range(offset,offset+249);if(error)throw error;papers.push(...data.map(normalizePaperJournal));if(data.length<250)return papers;}}
-export async function updatePaper(id,patch){if('doi' in patch)patch={...patch,doi:normalizeDOI(patch.doi),publication_lookup_at:null};const {data,error}=await db.from('papers').update(databaseJSON(('journal' in patch||'journal_abbr' in patch)?normalizePaperJournal(patch):patch)).eq('id',id).select().single();if(error)throw error;if('doi' in patch&&patch.doi&&!data.published_at){try{const result=await api('refresh_publication',{paper_id:id});if(result.paper)return result.paper;}catch{/* The DOI remains saved even during a metadata outage. */}}return data;}
-export async function signedPDF(path){const {data,error}=await db.storage.from('papers').createSignedUrl(path,3600);if(error)throw error;return data.signedUrl;}
+export async function updatePaper(id,patch){if('doi' in patch)patch={...patch,doi:normalizeDOI(patch.doi),publication_lookup_at:null};const {data,error}=await db.from('papers').update(databaseJSON(('journal' in patch||'journal_abbr' in patch)?normalizePaperJournal(patch):patch)).eq('id',id).select(PAPER_LIST_COLUMNS).single();if(error)throw error;libraryChanged();if('doi' in patch&&patch.doi&&!data.published_at){try{const result=await api('refresh_publication',{paper_id:id});if(result.paper)return result.paper;}catch{/* The DOI remains saved even during a metadata outage. */}}return data;}
 export async function ensureStorageSpace(bytes){const usage=await api('storage_status');if(!Number.isSafeInteger(bytes)||bytes<0)throw Error('文件大小无效');if(usage.quota_bytes===0||Number(usage.used_bytes)+bytes>Number(usage.quota_bytes))throw Error('配额不足，请联系管理员');return usage;}

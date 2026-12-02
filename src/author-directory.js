@@ -20,8 +20,8 @@ function authorIndexStops(groups,limit=10) {
   if(unknown)stops.push(unknown);
   return stops;
 }
-export function createAuthorDirectory({state, shell, icon, modal, busy, toast, go, goBack=()=>go('author-directory'), uiIcons}) {
-  let owner = '', profiles = [], photos = new Map(), loadedAt = 0, loading = null, revision = 0;
+export function createAuthorDirectory({state, shell, icon, modal, busy, toast, go, goBack=()=>go('author-directory'), uiIcons, syncMetadata}) {
+  let owner = '', profiles = [], photos = new Map(), libraryProfiles = null, revision = 0;
   let maintenance=null, maintenanceTimer=null, repaintTimer=null, rescan=false, paused=false, listPaint=null, pendingRequest=null;
   const newPaperIds=new Set();
   let mergeMode=false, mergeSource='', listPhotoObserver=null;
@@ -30,7 +30,7 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
   const ownerId = () => state.user?.id || 'demo';
   function switchOwner() {
     if (owner === ownerId()) return;
-    clearAuthorPhotoCache(owner,{forget:true});stopWatchingPhotos();if(maintenance)maintenance.stopped=true;maintenance=null;paused=false;pendingRequest=null;rescan=false;newPaperIds.clear();owner = ownerId(); profiles = []; photos.clear(); loadedAt = 0; loading = null; query = '';directoryStamp='';directoryRows=[];affiliationCache=new WeakMap();
+    clearAuthorPhotoCache(owner,{forget:true});stopWatchingPhotos();if(maintenance)maintenance.stopped=true;maintenance=null;paused=false;pendingRequest=null;rescan=false;newPaperIds.clear();owner = ownerId(); profiles = []; photos.clear(); libraryProfiles = null; query = '';directoryStamp='';directoryRows=[];affiliationCache=new WeakMap();
     try {preferences = {...{view: 'cards', sort: 'name', format: 'given_family'}, ...JSON.parse(localStorage.getItem('pa-author-view-' + owner) || '{}')};} catch {}
   }
   function persist() {try {localStorage.setItem('pa-author-view-' + owner, JSON.stringify(preferences));} catch {}}
@@ -81,20 +81,13 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
   }
 
   async function load(force = false) {
-    switchOwner(); if (state.demo) return;
-    if (!force && loadedAt) {if(Date.now()-loadedAt>300000&&!loading)load(true).then(()=>{if(document.querySelector('#authors-results'))listPaint?.();}).catch(()=>{});return;}
-    if (loading) return loading;
+    switchOwner();
+    if (state.demo || !state.user) return;
     const id = owner;
-    loading = (async () => {
-      const rows = [];
-      for (let start = 0; ; start += 250) {
-        const r = await db.from('author_profiles').select('*').eq('user_id', id).order('id').range(start, start + 249);
-        if (r.error) throw r.error; rows.push(...r.data); if (r.data.length < 250) break;
-      }
-      if (ownerId() !== id) return;
-      profiles = rows; loadedAt = Date.now();
-    })();
-    try {await loading;} finally {if (owner === id) loading = null;}
+    if (force || !state.authorProfiles) await syncMetadata();
+    if (id !== ownerId() || state.authorProfiles === libraryProfiles) return;
+    libraryProfiles = state.authorProfiles;
+    profiles = [...(libraryProfiles || [])];
   }
   const people = () => {const stamp=JSON.stringify([state.papers.map(p=>[p.id,p.updated_at,p.deleted_at,p.title,p.authors,p.published_at,p.arxiv_date,p.status,p.journal,p.summary,p.keyword_pairs]),profiles]);if(stamp!==directoryStamp){directoryRows=buildAuthorDirectory(state.papers,profiles);directoryStamp=stamp;affiliationCache=new WeakMap();}return directoryRows;};
   const nameOf = person => formattedAuthorName(person, preferences.format) || l('英文名待补充', 'English name needed');
@@ -267,7 +260,6 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     if (index >= 0) profiles[index] = result.profile; else profiles.push(result.profile);
     const path=result.profile.photo_path;
     if(path)await cachePhotoURLs([path]).catch(()=>{});
-    loadedAt = Date.now();
     return people().find(p => p.profile?.id === result.profile.id);
   }
   async function savePerson(person, extra = {}) {

@@ -1,5 +1,6 @@
 import {collectImports, filesFromDrop, MAX_PDF_BYTES, runImportBatch, runAnalysisQueue} from './imports.js';
-import {db, api, signedPDF, updatePaper,ensureStorageSpace} from './cloud.js';
+import {db, api, deviceLibrary, updatePaper,ensureStorageSpace} from './cloud.js';
+import {PAPER_LIST_COLUMNS} from './library-sync.js';
 import {extractPDF} from './pdf-text.js';
 import {escapeHTML as e} from './core.js';
 
@@ -24,8 +25,8 @@ export function createLibraryActions({state, modal, icon, busy, toast, refresh, 
       let text = p.full_text;
       if (!text) {const {data, error} = await db.from('papers').select('full_text').eq('id', p.id).single(); if (error) throw error; text = data.full_text;}
       if (!text) {
-        const url = await signedPDF(p.file_path), response = await fetch(url); if (!response.ok) throw new Error('PDF 下载失败，请重试');
-        text = await extractPDF(await response.blob()); await updatePaper(p.id, {full_text: text});
+        const file = await deviceLibrary(state.user?.id).file(p.file_path);
+        text = await extractPDF(file); await updatePaper(p.id, {full_text: text});
       }
       p.full_text = text;
       const result=await api('analyze',{paper_id:p.id});
@@ -86,11 +87,15 @@ export function createLibraryActions({state, modal, icon, busy, toast, refresh, 
           if (item.size > MAX_PDF_BYTES) throw new Error('单篇 PDF 超过 30 MB');
           const file = await item.getFile(); if (!file.size || file.size > MAX_PDF_BYTES) throw new Error('PDF 文件为空或超过 30 MB');
           if (!new TextDecoder().decode(await file.slice(0, 1024).arrayBuffer()).includes('%PDF-')) throw new Error('文件不是有效 PDF');
-          const id = crypto.randomUUID(), path = `${state.user.id}/${id}.pdf`;
+          const owner = state.user.id, id = crypto.randomUUID(), path = `${owner}/${id}.pdf`;
           await ensureStorageSpace(file.size);const {error} = await db.storage.from('papers').upload(path, file, {contentType: 'application/pdf', upsert: false}); if (error) throw error;
-          const saved = await db.from('papers').insert({id, user_id: state.user.id, title: file.name.replace(/\.pdf$/i, '').slice(0, 500), file_path: path, file_size: file.size, original_filename: item.name, status: 'pending'}).select().single();
+          const saved = await db.from('papers').insert({id, user_id: owner, title: file.name.replace(/\.pdf$/i, '').slice(0, 500), file_path: path, file_size: file.size, original_filename: item.name, status: 'pending'}).select(PAPER_LIST_COLUMNS).single();
           if (saved.error) {await db.storage.from('papers').remove([path]); throw saved.error;}
-          state.papers.unshift(saved.data); return saved.data;
+          if (state.user?.id === owner) {
+            await deviceLibrary(owner).saveFile(path, file);
+            state.papers.unshift(saved.data);
+          }
+          return saved.data;
         }, analyze: autoAnalyze ? analyzePaper : undefined});
         await refresh(); d.close(); await render();
         const failures = [...skipped.map(message => ({name: '跳过项目', message})), ...result.failures];
