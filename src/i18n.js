@@ -51,6 +51,7 @@ AI 提问|AI questions
 AI 助手|AI assistant
 AI 对话分析|AI chat analysis
 文献检索|Literature search
+流量统计|Data transfer
 搜索引擎|Search engine
 检索词|Search terms
 输入标题、作者或关键词|Enter a title, author, or keywords

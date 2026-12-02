@@ -25,9 +25,10 @@ function quotaRow(label, data) {
     return `<div class="traffic-usage-row"><strong>${escape(label)}</strong><span>${local('暂无账单数据', 'Billing data unavailable')}</span></div>`;
   }
   const percent = data.used_bytes / data.limit_bytes;
-  const used = new Intl.NumberFormat(getLanguage(), {style:'percent', maximumFractionDigits:1}).format(percent);
+  const ratio = new Intl.NumberFormat(getLanguage(), {style:'percent', maximumFractionDigits:1});
+  const used = ratio.format(percent), left = ratio.format(Math.max(0, 1 - percent));
   const remaining = gb(Math.max(0, data.limit_bytes - data.used_bytes));
-  const caption = local(`已用 ${used} · 剩余 ${remaining}`, `${used} used · ${remaining} left`);
+  const caption = local(`已用 ${used} · 剩余 ${left}（${remaining}）`, `${used} used · ${left} left (${remaining})`);
   return `<div class="traffic-usage-row"><strong>${escape(label)}</strong><progress max="1" value="${Math.min(1, percent)}" aria-label="${escape(label)}"></progress><span>${escape(caption)}</span></div>`;
 }
 

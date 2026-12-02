@@ -303,7 +303,7 @@ async function refresh() {
     if (!librarySnapshot) throw library.reason;
     return false;
   }
-  authorUI.scheduleAutomatic?.();
+  if (library.value) authorUI.scheduleAutomatic?.();
   return true;
 }
 
@@ -316,7 +316,10 @@ function scheduleDeviceSync(delay = 800) {
     if (state.user?.id !== owner) return;
     lastSyncCheck = Date.now();
     try {
-      if (await syncDeviceLibrary() && ['library', 'favorites'].includes(route())) refreshResults();
+      if (await syncDeviceLibrary()) {
+        if (['library', 'favorites'].includes(route())) refreshResults();
+        authorUI.scheduleAutomatic?.();
+      }
     } catch { /* The current device snapshot remains available. */ }
   }, delay);
 }
