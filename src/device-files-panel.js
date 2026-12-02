@@ -1,11 +1,8 @@
 import {importLocalPaperCache} from './device-cache-import.js';
 import {libraryFiles} from './device-library.js';
-import {getLanguage} from './i18n.js';
+import {settingsText as local,settingsSectionHeading} from './settings-view.js';
 
-const local = (zh, en) => getLanguage() === 'en' ? en : zh;
-const displayMB = bytes => (bytes / 1_000_000).toFixed(1) + ' MB';
-
-export function createDeviceFilesPanel({owner, project, papers, authors, profile, deviceFor, thumbnails}) {
+export function createDeviceFilesPanel({owner, project, papers, authors, profile, deviceFor, thumbnails, icon}) {
   let job, feedback, repaint, importJob, importFeedback, paintImport;
 
   function update(id, message) {
@@ -85,14 +82,24 @@ export function createDeviceFilesPanel({owner, project, papers, authors, profile
   function mount(root) {
     const id = owner(), device = deviceFor(id);
     if (!root || !device) return;
-    root.innerHTML = `<h3>${local('设备缓存', 'Device cache')}</h3>` +
-      `<p>${local('此设备会保存论文信息、已打开的文件和头像。也可以下载整库 PDF 和补充材料供离线阅读。', 'This device keeps library information and the files and profile photos you open. You can also download every PDF and supplement for offline reading.')}</p>` +
-      '<p data-cache-size></p><div class="actions"><button type="button" data-cache-toggle></button>' +
-      '<button type="button" data-cache-import>'+local('导入本地 PDF 缓存', 'Import local PDF cache')+'</button>' +
-      '<input type="file" data-cache-folder webkitdirectory multiple hidden>' +
-      '<span class="muted" data-cache-progress role="status"></span></div>' +
-      '<p class="muted" data-cache-import-progress role="status" hidden></p>';
+    root.innerHTML = `${settingsSectionHeading(icon, 'files', local('设备缓存', 'Device cache'))}
+      <p>${local('在此浏览器缓存 PDF 和补充材料，方便离线阅读。', 'Save PDFs and supplements in this browser for offline reading.')}</p>
+      <div class="settings-cache-meter">
+        <span data-cache-count role="status"></span>
+        <progress data-cache-meter max="1" value="0" aria-label="${local('已缓存文件比例', 'Share of files cached')}"></progress>
+      </div>
+      <div class="settings-actions settings-cache-actions">
+        <button type="button" class="settings-control" data-cache-toggle>${icon('download')}<span></span></button>
+        <button type="button" class="settings-control" data-cache-import>${icon('folder-open')}<span>${local('导入本地 PDF 缓存', 'Import local PDF cache')}</span></button>
+        <input type="file" data-cache-folder webkitdirectory multiple hidden>
+      </div>
+      <p data-cache-progress role="status" hidden></p>
+      <p data-cache-import-progress role="status" hidden></p>`;
     const button = root.querySelector('[data-cache-toggle]');
+    const toggleLabel = button.querySelector('span');
+    const progress = root.querySelector('[data-cache-progress]');
+    const count = root.querySelector('[data-cache-count]');
+    const meter = root.querySelector('[data-cache-meter]');
     const importButton = root.querySelector('[data-cache-import]');
     const input = root.querySelector('[data-cache-folder]');
     const importStatus = root.querySelector('[data-cache-import-progress]');
@@ -110,16 +117,18 @@ export function createDeviceFilesPanel({owner, project, papers, authors, profile
       if (!root.isConnected || owner() !== id) return;
       const keep = device.keepsAllFiles();
       button.setAttribute('aria-pressed', String(keep));
-      button.textContent = keep ? local('暂停自动缓存', 'Pause automatic caching') : local('在此设备缓存全部文件', 'Save all files on this device');
-      root.querySelector('[data-cache-progress]').textContent = feedback?.id === id ? feedback.message : '';
+      toggleLabel.textContent = keep ? local('暂停自动缓存', 'Pause automatic caching') : local('在此设备缓存全部文件', 'Save all files on this device');
+      progress.textContent = feedback?.id === id ? feedback.message : '';
+      progress.hidden = !progress.textContent;
       const files = libraryFiles(papers());
       const stored = await device.cachedFilePaths(files);
       if (!root.isConnected || owner() !== id) return;
-      const remaining = [...files].reduce((bytes, [path, size]) => bytes + (stored.has(path) ? 0 : size), 0);
-      root.querySelector('[data-cache-size]').textContent = local(
-        `已缓存 ${stored.size}/${files.size} 个文件 · 剩余约 ${displayMB(remaining)}`,
-        `${stored.size}/${files.size} files saved · About ${displayMB(remaining)} remaining`
+      count.textContent = local(
+        '已缓存 '+stored.size+'/'+files.size+' 个文件',
+        stored.size+'/'+files.size+' files cached'
       );
+      meter.max = Math.max(1, files.size);
+      meter.value = stored.size;
     };
     button.onclick = async () => {
       const keep = !device.keepsAllFiles();

@@ -1,3 +1,4 @@
+import {libraryFiles} from '../src/device-library.js';
 import {publisherKey} from '../src/paper-publisher.js';
 import {duplicatePaperGroups} from '../src/paper-duplicates.js';
 import {mountMobileRail} from '../src/mobile-rail.js';
@@ -19,7 +20,7 @@ function fixture(width=1280){const highlights=[];const {document,window}=parseHT
  window.matchMedia=query=>({matches:query.includes('min-width:851px')?width>=851:width<=700,addEventListener(){},removeEventListener(){}});window.HTMLElement.prototype.focus=()=>{};
  const context={...core,publisherKey,duplicatePaperGroups,mountMobileRail,publisherIcons:JSON.parse(fs.readFileSync(new URL('../src/publisher-icons.json',import.meta.url),'utf8')),normalizeDOI,bindDOIMatch,document,window,location:{hash:'#/library',pathname:'/paper-atlas/'},localStorage:storage,sessionStorage:storage,getLanguage:()=> 'zh',installI18n(){},createIcons(){},createAuthorDirectory:()=>({renderList(){},renderDetail(){}}),createChatUI:()=>({paint(){},reset(){},toggle(){},mount(){}}),createLibraryActions:()=>({uploadDialog(){},analyzePaper(){},batchAnalyze(){}}),configured:true,rememberSession(){},cloudConfig:{url:'https://example.supabase.co',key:'public'},db:{auth:{}},api:async()=>({}),updatePaper(){},deviceLibrary:()=>({readSnapshot:async()=>undefined,sync:async()=>({revision:'0',papers:[],authors:[],profile:{username:'Owner'}}),file:async()=>new Blob(['%PDF'],{type:'application/pdf'})}),createDeviceFilesPanel:()=>({mount(){},sync(){}}),installOfflineLibrary(){},libraryChanged(){},structuredClone,mountResponsivePDF:container=>{container.dataset.pdfMounted='yes';return()=>{};},openKeywordEditor,sortPapers,renderSummary,filterMarkup,bindFilters,filterPapers,collaborationGroups,cachedNetwork,cachedCollaborationGroups,passwordError,highlights,drawNetwork:(_svg,_data,{onSelectionChange})=>({destroy(){},reset(){},toggleLabels(){},highlight(id){highlights.push(id);onSelectionChange?.(id);return id;}}),mergePaperPDFs(){},setTimeout,clearTimeout,URL,crypto,console,innerWidth:width,innerHeight:900};
  const icons=fs.readFileSync(new URL('../src/main.js',import.meta.url),'utf8').match(/import \{ ([^\n]+) \} from 'lucide'/)[1].split(',').map(s=>s.trim());icons.forEach(n=>context[n]=null);
- context.loadNetworkPhotos=async()=>new Map();context.createReaderExchange=createReaderExchange;context.annotationStore=annotationStore;context.referencesMarkup=referencesMarkup;context.openReferencesEditor=openReferencesEditor;context.mountPaperSupplements=mountPaperSupplements;context.ensureStorageSpace=async()=>{};context.installHelpTooltips=()=>{};context.mountAdaptiveToolbars=()=>{};context.e=core.escapeHTML;context.createIcons=()=>{};context.history={state:null,pushState(state,_,hash){this.state=state;context.location.hash=hash;},replaceState(state,_,hash){this.state=state;if(hash)context.location.hash=hash;}};vm.createContext(context);vm.runInContext(strip('../src/reader-layout.js'),context);vm.runInContext(strip('../src/workspace-history.js'),context);vm.runInContext(strip('../src/appearance.js'),context);vm.runInContext(strip('../src/profile.js'),context);vm.runInContext(strip('../src/literature-search.js'),context);vm.runInContext(strip('../src/network-page.js').replace("const l=(zh,en)=>getLanguage()==='en'?en:zh;",''),context);context.l=(zh,en)=>zh;
+ context.loadNetworkPhotos=async()=>new Map();context.createReaderExchange=createReaderExchange;context.annotationStore=annotationStore;context.referencesMarkup=referencesMarkup;context.openReferencesEditor=openReferencesEditor;context.mountPaperSupplements=mountPaperSupplements;context.ensureStorageSpace=async()=>{};context.installHelpTooltips=()=>{};context.mountAdaptiveToolbars=()=>{};context.e=core.escapeHTML;context.createIcons=()=>{};context.history={state:null,pushState(state,_,hash){this.state=state;context.location.hash=hash;},replaceState(state,_,hash){this.state=state;if(hash)context.location.hash=hash;}};vm.createContext(context);vm.runInContext(strip('../src/reader-layout.js'),context);vm.runInContext(strip('../src/workspace-history.js'),context);vm.runInContext(strip('../src/appearance.js'),context);vm.runInContext(strip('../src/settings-view.js'),context);vm.runInContext(strip('../src/profile.js'),context);vm.runInContext(strip('../src/literature-search.js'),context);vm.runInContext(strip('../src/network-page.js').replace("const l=(zh,en)=>getLanguage()==='en'?en:zh;",''),context);context.l=(zh,en)=>zh;
  let source=strip('../src/main.js').replace(/^const libraryIntro=createLibraryIntro.*\r?\ninit\(\).*$/m,'');vm.runInContext(source+`\nthis.qa={state,render,renderLibrary,renderNetwork,renderReader,renderLiteratureSearch};`,context);context.qa.state.user={id:'owner',email:'owner@example.com'};context.qa.state.profile={username:'Owner'};context.qa.state.papers=structuredClone(papers);return {document,window,context,qa:context.qa};
 }
 test('successful login opens the study before dismissing its loading animation', async () => {
@@ -235,4 +236,34 @@ test('core author filtering counts a paper once even when it has several coautho
  assert.match(d.querySelector('.network-node-count').textContent,/2 个节点 · 1 条关联/);
  assert.equal(d.querySelector('#graph-photos').getAttribute('aria-pressed'),'true');
  assert.equal(d.querySelector('#graph-core-authors').getAttribute('aria-pressed'),'true');
+});
+
+test('settings switch between styles and show the existing cache count without a byte estimate', async()=>{
+ const f=fixture(360);
+ f.context.location.hash='#/profile';
+ await f.qa.render();
+ const glass=f.document.querySelector('[data-appearance-choice=glass]');
+ glass.onclick();
+ assert.equal(f.document.documentElement.dataset.appearance,'glass');
+ assert.equal(glass.getAttribute('aria-pressed'),'true');
+ const slider=f.document.querySelector('#glass-transparency');
+ slider.value='65';
+ slider.oninput();
+ assert.equal(f.document.querySelector('.settings-range-heading output').textContent,'65%');
+ assert.equal(f.document.documentElement.style.getPropertyValue('--glass-alpha'),'0.35');
+ f.document.querySelector('[data-appearance-choice=classic]').onclick();
+ assert(f.document.querySelector('.glass-settings').hidden);
+ f.context.libraryFiles=libraryFiles;
+ f.context.local=f.context.settingsText;
+ vm.runInContext(strip('../src/device-files-panel.js'),f.context);
+ const data=[{file_path:'owner/a.pdf',file_size:15_000_000,supplementary_files:[{path:'owner/sm.pdf',size:1_400_000}]}];
+ const device={keepsAllFiles:()=>false,cachedFilePaths:async()=>new Set(['owner/a.pdf'])};
+ const panel=f.context.createDeviceFilesPanel({owner:()=> 'owner',papers:()=>data,deviceFor:()=>device,icon:()=>''});
+ const root=f.document.querySelector('[data-device-cache]');
+ panel.mount(root);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(root.querySelector('[data-cache-count]').textContent,'已缓存 1/2 个文件');
+ assert.doesNotMatch(root.textContent,/剩余约|MB/);
+ assert(root.querySelector('[data-cache-import]'));
+ assert(root.querySelector('[data-cache-toggle]'));
 });

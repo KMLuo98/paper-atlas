@@ -31,6 +31,8 @@ import './style.css';
 import './features.css';
 import './desktop-refinements.css';
 import './panel-layout.css';
+import './settings.css';
+import {settingsText,settingsPageHeading,settingsSectionHeading} from './settings-view.js';
 import {mountAdaptiveToolbars} from './adaptive-toolbar.js';
 import {createDeviceFilesPanel} from './device-files-panel.js';
 import {installOfflineLibrary} from './offline-library.js';
@@ -53,7 +55,7 @@ const chatUI=createChatUI({user:()=>state.user,toast,go});
 const authorUI=createAuthorDirectory({state,shell,icon,modal,busy,toast,go,goBack,uiIcons,syncMetadata:syncDeviceLibrary});
 const deviceFiles=createDeviceFilesPanel({
   owner:()=>state.user?.id, project:cloudConfig.url, papers:()=>state.papers, authors:()=>state.authorProfiles || [], profile:()=>state.profile,
-  deviceFor:deviceLibrary, thumbnails:(owner,paths)=>cachedAuthorPhotos(db,owner,paths)
+  deviceFor:deviceLibrary, icon, thumbnails:(owner,paths)=>cachedAuthorPhotos(db,owner,paths)
 });
 const {uploadDialog,analyzePaper,batchAnalyze}=createLibraryActions({state,modal,icon,busy,toast,refresh,render,go,uiIcons});
 function avatarMarkup(){return state.avatarURL&&!state.demo?'<img src="'+e(state.avatarURL)+'" alt="个人头像">':state.demo?'DE':e(personName().slice(0,2).toUpperCase());}
@@ -247,18 +249,166 @@ async function movePapersToTrash(ids){
 }
 async function trashPapers(ids){const d=modal('移入回收站',`<p>将 ${ids.length} 篇文献移入回收站？PDF 与元数据仍保留，可随时恢复。</p><div class="actions"><button id="confirm-trash" class="primary">移入回收站</button></div>`);d.el.querySelector('#confirm-trash').onclick=event=>busy(event.currentTarget,async()=>{await movePapersToTrash(ids);d.close();go('library');toast('已移入回收站，可随时恢复');});}
 function renderTrash(){const deleted=state.papers.filter(p=>p.deleted_at);shell('回收站',`<div class="content"><div class="eyebrow">YOUR RESEARCH, KEPT SAFE</div><h1 class="page-title">回收站.</h1><p class="subtitle">移除的文献仍保留原始文件和分析，恢复后可继续使用。</p><button id="empty-trash" class="danger" data-mobile-icon aria-label="永久清空回收站" title="永久清空回收站" ${deleted.length?'':'disabled'}>${icon('trash-2')} <span class="mobile-control-label">永久清空回收站</span></button><div class="settings-card">${deleted.length?deleted.map(p=>`<div class="api-key-row trash-row"><span>${e(p.title)}</span><button data-restore="${e(p.id)}" data-mobile-icon aria-label="恢复" title="恢复">${icon('rotate-ccw')} <span class="mobile-control-label">恢复</span></button><button data-purge="${e(p.id)}" class="danger" data-mobile-icon aria-label="永久清除" title="永久清除">${icon('trash-2')} <span class="mobile-control-label">永久清除</span></button></div>`).join(''):'<div class="empty">'+icon('trash-2')+'<h3>回收站是空的</h3></div>'}</div></div>`);document.querySelector('#empty-trash').onclick=()=>purgeTrash();app.querySelectorAll('[data-purge]').forEach(b=>b.onclick=()=>purgeTrash([b.dataset.purge]));app.querySelectorAll('[data-restore]').forEach(b=>b.onclick=()=>busy(b,async()=>{const p=state.papers.find(p=>p.id===b.dataset.restore);if(state.demo)p.deleted_at=null;else Object.assign(p,await updatePaper(p.id,{deleted_at:null}));renderTrash();toast('文献已恢复');}));}
-function settingsBody(){return `<p>GitHub Pages 托管界面，Supabase 保存账号、私人 PDF 与文献信息。这里只填写可公开的项目地址和浏览器公钥。</p><form id="cloud-form"><label for="cloud-url">Supabase Project URL</label><input id="cloud-url" name="url" type="url" placeholder="https://your-project.supabase.co" value="${e(cloudConfig.url)}" required><label for="cloud-key">Publishable key / anon public key</label><input id="cloud-key" name="key" placeholder="sb_publishable_… 或 anon JWT" value="${e(cloudConfig.key)}" required autocomplete="off"><p class="form-hint">不要填写 service_role、sb_secret 或大模型密钥。大模型密钥应配置为 Edge Function Secret。</p><button class="primary" type="submit">${icon('cloud')} 检查并保存连接</button><div id="cloud-feedback" role="status"></div></form>`;}
-function bindSettings(root){root.querySelector('#cloud-form').onsubmit=event=>{event.preventDefault();const form=event.currentTarget;busy(form.querySelector('[type=submit]'),async()=>{const fields=new FormData(form),url=String(fields.get('url')).trim().replace(/\/$/,''),key=String(fields.get('key')).trim();const parsed=new URL(url);if(parsed.protocol!=='https:'||(!parsed.hostname.endsWith('.supabase.co')&&!parsed.hostname.endsWith('.supabase.in')))throw new Error('请填写有效的 Supabase HTTPS 项目地址');if(key.startsWith('sb_secret_'))throw new Error('这是服务端密钥，不能保存到浏览器');if(key.split('.').length===3){try{const role=JSON.parse(atob(key.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).role;if(role==='service_role')throw new Error('禁止将 service_role 密钥放到网页');}catch(err){if(err.message.includes('service_role'))throw err;}}const res=await fetch(url+'/auth/v1/health',{headers:{apikey:key}});if(!res.ok)throw new Error('连接失败：请检查项目地址与公钥');localStorage.setItem('pa-cloud',JSON.stringify({url,key}));toast('连接已保存，正在重新加载');setTimeout(()=>location.reload(),700);});};}
-function settingsDialog(){const d=modal('连接你的云端文献库',settingsBody());bindSettings(d.el);}
-function renderSettings(){shell('云端设置',`<div class="content"><div class="eyebrow">A LASTING HOME FOR YOUR LIBRARY</div><h1 class="page-title">云端设置.</h1><p class="subtitle">让你的文献在每一次登录后，都能回到原来的位置。</p><section class="settings-card"><h3>${icon('database')} 数据与账号连接</h3>${settingsBody()}</section><section class="settings-card"><h3>${icon('sparkles')} 大模型服务</h3><p>模型调用在服务端执行。支持 OpenAI 兼容的 Chat Completions API；可选择自己的模型供应商。</p><pre class="api-code">LLM_BASE_URL=https://api.deepseek.com
-LLM_MODEL=你的模型名称
-LLM_API_KEY=仅在 Supabase Secrets 中填写
-ALLOWED_ORIGINS=https://kmluo98.github.io
-</pre><p>部署步骤见仓库 README。扫描件需先 OCR。长论文会明确记录分析覆盖范围，全文 PDF 始终完整保存。</p></section><section class="settings-card"><h3>${icon('mail-check')} 邮箱与账号</h3><p>注册无需邮箱验证。邮箱用于找回密码，需保持自定义 SMTP 和回跳地址有效。用户名由数据库唯一索引校验，不区分大小写。</p><div class="notice">真实云端功能需要完成后端部署。仅保存项目公钥不会自动创建数据表或部署 AI 函数。</div></section></div>`);bindSettings(app);}
+function settingsBody(){
+  const t = settingsText;
+  return `<form id="cloud-form" class="settings-form">
+    <div class="settings-field-grid">
+      <label for="cloud-url">Supabase Project URL
+        <input id="cloud-url" name="url" type="url" placeholder="https://your-project.supabase.co" value="${e(cloudConfig.url)}" required>
+      </label>
+      <label for="cloud-key">${t('浏览器公钥', 'Publishable key')}
+        <input id="cloud-key" name="key" placeholder="sb_publishable_… / anon JWT" value="${e(cloudConfig.key)}" required autocomplete="off" spellcheck="false">
+      </label>
+    </div>
+    <p class="form-hint">${t('这里填写项目地址与浏览器公钥。服务端密钥和模型 API Key 请保存在 Supabase Secrets。', 'Enter the project URL and its public browser key. Store server-side and model keys in Supabase Secrets.')}</p>
+    <div class="settings-actions">
+      <button class="settings-control primary" type="submit">${icon('cloud')} ${t('检查并保存连接', 'Check and save connection')}</button>
+      <div id="cloud-feedback" role="status"></div>
+    </div>
+  </form>`;
+}
 
-async function renderAPI(version){shell('API 与集成',`<div class="content"><div class="row page-head"><div><div class="eyebrow">CONNECT YOUR RESEARCH WORKFLOW</div><h1 class="page-title">API 与集成.</h1><p class="subtitle">将你的私人文献库接入脚本、笔记工具和研究工作流。</p></div><button id="new-key" class="primary">${icon('key-round')} 创建访问令牌</button></div><section class="settings-card"><h3>我的访问令牌</h3><p>令牌只能读取当前用户的文献，不包含原始全文。创建后仅显示一次，可随时撤销；默认 90 天后失效。</p><div id="key-list" class="notice">${state.demo?'演示模式下无法创建真实令牌':'正在读取令牌…'}</div></section><section class="settings-card"><h3>调用方式</h3><p>外部接口返回 JSON，使用 Bearer 访问令牌鉴权。</p><pre class="api-code" id="api-example"></pre><p>支持：list（分页与搜索）、get（单篇元数据）、download（限时 PDF 地址）、citations（引用格式）、network（引文或作者网络）。访问令牌仅具备只读权限。</p><a href="./openapi.json" target="_blank" rel="noopener" style="display:inline-block;margin-top:14px;font-size:calc(14px + var(--interface-font-step, 1pt))">查看 OpenAPI 接口文档 ↗</a></section></div>`);document.querySelector('#api-example').textContent=`curl -X POST '${cloudConfig.url||'https://YOUR_PROJECT.supabase.co'}/functions/v1/library-api' \\\n+  -H 'Authorization: Bearer pa_YOUR_TOKEN' \\\n+  -H 'Content-Type: application/json' \\\n+  -d '{"action":"list","query":"同步","limit":20,"offset":0}'`;
-  document.querySelector('#new-key').onclick=()=>{if(state.demo){toast('请登录后创建访问令牌');return;}const d=modal('创建只读访问令牌','<p>把令牌保存在密码管理器中，不要提交到公开仓库。</p><form id="new-key-form"><label>令牌名称<input name="name" placeholder="例如：我的 Zotero 脚本" maxlength="60" required></label><div class="actions"><button type="submit" class="primary">创建令牌</button></div></form>');d.el.querySelector('#new-key-form').onsubmit=event=>{event.preventDefault();const form=event.currentTarget,name=new FormData(form).get('name');busy(form.querySelector('button'),async()=>{const result=await api('create_key',{name});d.el.querySelector('#new-key-form').innerHTML='<div class="notice">此令牌只显示一次，请现在复制。</div><div class="key-once" id="created-token"></div><button id="copy-token" class="primary" type="button">复制令牌</button>';d.el.querySelector('#created-token').textContent=result.token;d.el.querySelector('#copy-token').onclick=()=>busy(d.el.querySelector('#copy-token'),async()=>{await navigator.clipboard.writeText(result.token);toast('令牌已复制');});await updateKeys();});};};
-  async function updateKeys(){if(!db||state.demo)return;const {data,error}=await db.from('api_keys').select('id,name,prefix,created_at,expires_at').order('created_at',{ascending:false});if(version!==renderVersion)return;const target=document.querySelector('#key-list');if(!target)return;if(error){target.textContent=error.message;return;}target.innerHTML=data.length?data.map(k=>`<div class="api-key-row"><span><strong>${e(k.name)}</strong><br><small>${e(k.prefix)}… · ${new Date(k.expires_at).toLocaleDateString('zh-CN')} 到期</small></span><button data-revoke="${e(k.id)}" class="danger">撤销</button></div>`).join(''):'尚无访问令牌。';target.querySelectorAll('[data-revoke]').forEach(b=>b.onclick=()=>busy(b,async()=>{await api('revoke_key',{key_id:b.dataset.revoke});await updateKeys();toast('访问令牌已撤销');}));}await updateKeys();uiIcons();}
+function bindSettings(root){root.querySelector('#cloud-form').onsubmit=event=>{event.preventDefault();const form=event.currentTarget;busy(form.querySelector('[type=submit]'),async()=>{const fields=new FormData(form),url=String(fields.get('url')).trim().replace(/\/$/,''),key=String(fields.get('key')).trim();const parsed=new URL(url);if(parsed.protocol!=='https:'||(!parsed.hostname.endsWith('.supabase.co')&&!parsed.hostname.endsWith('.supabase.in')))throw new Error('请填写有效的 Supabase HTTPS 项目地址');if(key.startsWith('sb_secret_'))throw new Error('这是服务端密钥，不能保存到浏览器');if(key.split('.').length===3){try{const role=JSON.parse(atob(key.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).role;if(role==='service_role')throw new Error('禁止将 service_role 密钥放到网页');}catch(err){if(err.message.includes('service_role'))throw err;}}const res=await fetch(url+'/auth/v1/health',{headers:{apikey:key}});if(!res.ok)throw new Error('连接失败：请检查项目地址与公钥');localStorage.setItem('pa-cloud',JSON.stringify({url,key}));toast('连接已保存，正在重新加载');setTimeout(()=>location.reload(),700);});};}
+
+function settingsBackButton() {
+  const title = settingsText('返回', 'Back');
+  return `<button type="button" class="settings-control settings-back" data-settings-back aria-label="${e(title)}" title="${e(title)}">${icon('arrow-left')}</button>`;
+}
+
+function bindSettingsBack() {
+  app.querySelector('[data-settings-back]').onclick = () => goBack(state.user ? 'profile' : 'login');
+}
+
+function settingsDialog(){
+  const dialog = modal(settingsText('连接云端文献库', 'Connect your library'), settingsBody());
+  dialog.el.classList.add('settings-dialog');
+  bindSettings(dialog.el);
+}
+
+function renderSettings(){
+  const t = settingsText;
+  const title = t('云端设置', 'Cloud settings');
+  const modelSettings = [
+    'LLM_BASE_URL=https://api.deepseek.com',
+    'LLM_MODEL=' + t('你的模型名称', 'YOUR_MODEL_NAME'),
+    'LLM_API_KEY=' + t('在 Supabase Secrets 填写', 'SET_IN_SUPABASE_SECRETS'),
+    'ALLOWED_ORIGINS=https://kmluo98.github.io'
+  ].join('\n');
+  shell(title, `<div class="content settings-page">
+    ${settingsPageHeading(title, {back:settingsBackButton()})}
+    <div class="settings-grid">
+      <section class="settings-card settings-panel settings-span">
+        <div class="settings-panel-heading">
+          ${settingsSectionHeading(icon, 'database', t('数据库连接', 'Database connection'))}
+          <span class="settings-connection-status" data-configured="${configured}">${configured ? t('已配置', 'Configured') : t('待配置', 'Not configured')}</span>
+        </div>
+        ${settingsBody()}
+      </section>
+      <section class="settings-card settings-panel">
+        ${settingsSectionHeading(icon, 'sparkles', t('大模型服务', 'Model service'))}
+        <p>${t('模型请求由服务端发出，支持 OpenAI 兼容的 Chat Completions API。', 'Model requests run on the server using an OpenAI-compatible Chat Completions API.')}</p>
+        <pre class="api-code"><code>${e(modelSettings)}</code></pre>
+      </section>
+      <section class="settings-card settings-panel">
+        ${settingsSectionHeading(icon, 'mail-check', t('邮箱与账号', 'Email and accounts'))}
+        <p>${t('邮箱用于找回密码。请在 Supabase 保持自定义 SMTP 和回跳网址有效。', 'Password recovery uses email. Keep your custom SMTP and redirect URL configured in Supabase.')}</p>
+        <p>${t('用户名全库唯一，字母大小写视为相同。', 'Usernames must be unique and are case-insensitive.')}</p>
+      </section>
+    </div>
+  </div>`);
+  bindSettings(app);
+  bindSettingsBack();
+}
+
+async function renderAPI(version){
+  const t = settingsText;
+  const title = t('API 与集成', 'API and integrations');
+  shell(title, `<div class="content settings-page">
+    ${settingsPageHeading(title, {back:settingsBackButton()})}
+    <div class="settings-grid">
+      <section class="settings-card settings-panel settings-span">
+        <div class="settings-panel-heading">
+          ${settingsSectionHeading(icon, 'key-round', t('我的访问令牌', 'My access tokens'))}
+          <button id="new-key" type="button" class="settings-control primary">${icon('plus')} ${t('创建访问令牌', 'Create access token')}</button>
+        </div>
+        <p>${t('令牌允许外部应用读取你的文献库。创建后只显示一次，默认 90 天后到期，可随时撤销。', 'Access tokens allow external apps to read your library. They are shown once, expire after 90 days, and can be revoked.')}</p>
+        <div id="key-list" class="settings-token-list" aria-live="polite">
+          <p>${state.demo ? t('请登录后创建访问令牌。', 'Sign in to create access tokens.') : t('正在读取令牌…', 'Loading access tokens…')}</p>
+        </div>
+      </section>
+      <section class="settings-card settings-panel settings-span">
+        <div class="settings-panel-heading">
+          ${settingsSectionHeading(icon, 'braces', t('调用方式', 'Making a request'))}
+          <a class="settings-control settings-link" href="./openapi.json" target="_blank" rel="noopener">${t('OpenAPI 文档', 'OpenAPI documentation')} ${icon('arrow-up-right')}</a>
+        </div>
+        <p>${t('外部接口返回 JSON，使用 Bearer 访问令牌鉴权。', 'The API returns JSON and authenticates with a Bearer token.')}</p>
+        <pre class="api-code"><code id="api-example"></code></pre>
+        <p>${t('支持列表与搜索、单篇文献资料、限时 PDF 地址、引文导出及网络数据。', 'Read and search paper records, retrieve temporary PDF URLs, and export citations and network data.')}</p>
+      </section>
+    </div>
+  </div>`);
+
+  bindSettingsBack();
+  const endpoint = (cloudConfig.url || 'https://YOUR_PROJECT.supabase.co') + '/functions/v1/library-api';
+  app.querySelector('#api-example').textContent = [
+    "curl -X POST '"+endpoint+"'",
+    "  -H 'Authorization: Bearer pa_YOUR_TOKEN'",
+    "  -H 'Content-Type: application/json'",
+    "  -d '{\"action\":\"list\",\"limit\":20,\"offset\":0}'"
+  ].join(' \\\n');
+
+  app.querySelector('#new-key').onclick = () => {
+    if (state.demo) {toast(t('请登录后创建访问令牌', 'Sign in to create access tokens')); return;}
+    const dialog = modal(t('创建只读访问令牌', 'Create a read-only access token'), `<form id="new-key-form" class="settings-form">
+      <label>${t('令牌名称', 'Token name')}<input name="name" placeholder="${t('例如 Zotero 脚本', 'For example, Zotero script')}" maxlength="60" required></label>
+      <div class="settings-actions"><button type="submit" class="settings-control primary">${t('创建令牌', 'Create token')}</button></div>
+    </form>`);
+    dialog.el.classList.add('settings-dialog');
+    const form = dialog.el.querySelector('#new-key-form');
+    form.onsubmit = event => {
+      event.preventDefault();
+      const name = new FormData(form).get('name');
+      busy(form.querySelector('button'), async () => {
+        const result = await api('create_key', {name});
+        form.innerHTML = `<p class="notice">${t('此令牌只显示一次，请现在复制并妥善保存。', 'Copy and store this token now. It is shown only once.')}</p>
+          <div class="key-once" id="created-token"></div>
+          <div class="settings-actions"><button id="copy-token" class="settings-control primary" type="button">${t('复制令牌', 'Copy token')}</button></div>`;
+        form.querySelector('#created-token').textContent = result.token;
+        const copy = form.querySelector('#copy-token');
+        copy.onclick = () => busy(copy, async () => {
+          await navigator.clipboard.writeText(result.token);
+          toast(t('令牌已复制', 'Token copied'));
+        });
+        await updateKeys();
+      });
+    };
+  };
+
+  async function updateKeys(){
+    if (!db || state.demo) return;
+    const {data,error} = await db.from('api_keys').select('id,name,prefix,created_at,expires_at').order('created_at',{ascending:false});
+    const target = app.querySelector('#key-list');
+    if (version !== renderVersion || !target) return;
+    if (error) {target.textContent = error.message; return;}
+    target.innerHTML = data.length ? data.map(key => {
+      const date = new Date(key.expires_at).toLocaleDateString(getLanguage() === 'en' ? 'en' : 'zh-CN');
+      return `<div class="api-key-row settings-token-row">
+        <div><strong data-user-content>${e(key.name)}</strong><small>${e(key.prefix)}… · ${e(date)} ${t('到期', 'expires')}</small></div>
+        <button type="button" class="settings-control danger" data-revoke="${e(key.id)}">${t('撤销', 'Revoke')}</button>
+      </div>`;
+    }).join('') : `<p>${t('尚无访问令牌。', 'No access tokens yet.')}</p>`;
+    target.querySelectorAll('[data-revoke]').forEach(button => {
+      button.onclick = () => busy(button, async () => {
+        await api('revoke_key', {key_id:button.dataset.revoke});
+        await updateKeys();
+        toast(t('访问令牌已撤销', 'Access token revoked'));
+      });
+    });
+  }
+
+  await updateKeys();
+  uiIcons();
+}
 
 function applyLibrarySnapshot(owner, snapshot) {
   if (!snapshot || state.user?.id !== owner || snapshot === librarySnapshot) return false;
@@ -333,7 +483,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && Date.now() - lastSyncCheck > 30000) scheduleDeviceSync();
 });
 window.addEventListener('online', () => scheduleDeviceSync(0));
-async function render(){const version=++renderVersion;authorUI.stopWatchingPhotos?.();graphCleanup?.destroy();graphCleanup=null;readerCleanup?.();readerCleanup=null;if(readerObjectURL){URL.revokeObjectURL(readerObjectURL);readerObjectURL=null;}const r=route();if(state.user&&state.isAdmin&&state.adminMustChange&&r!=='admin'){go('admin');return;}if(r==='login'||(!state.user&&!state.demo&&r!=='settings')){renderAuth();return;}if(r==='settings'){renderSettings();return;}if(r==='admin'){await renderAdmin({state,shell,modal,busy,toast,go,render});return;}if(r==='profile'){renderProfile({state,shell,icon,busy,modal,toast,refresh,render,go});deviceFiles.mount(document.querySelector('[data-device-cache]'));return;}if(r==='api'){await renderAPI(version);return;}if(r==='traffic'){renderTrafficUsage({shell,api});return;}if(r==='trash'){renderTrash();return;}if(r==='author-directory'){await authorUI.renderList(()=>version===renderVersion);return;}if(r.startsWith('author/')){await authorUI.renderDetail(decodeURIComponent(r.slice(7)),()=>version===renderVersion);return;}if(r==='chat'){shell('AI 对话分析','<div class="content chat-page"><div id="chat-page-root"></div></div>');await chatUI.mount(document.querySelector('#chat-page-root'));return;}if(r==='literature-search'){renderLiteratureSearch();return;}if(r==='citations'||r==='authors'||r==='research'){if(location.hash.includes('scope=selected')&&state.scope===null){try{state.scope=JSON.parse(sessionStorage.getItem('pa-network-scope')||'null');}catch{state.scope=null;}}const profiles=r==='authors'?await authorUI.networkProfiles().catch(err=>{fail(err);return [];}):[];if(version===renderVersion)renderNetwork(r,profiles);return;}if(r.startsWith('paper/')){await renderReader(decodeURIComponent(r.slice(6)),version);return;}if(r==='favorites')state.tab='favorites';renderLibrary();}
+async function render(){const version=++renderVersion;authorUI.stopWatchingPhotos?.();graphCleanup?.destroy();graphCleanup=null;readerCleanup?.();readerCleanup=null;if(readerObjectURL){URL.revokeObjectURL(readerObjectURL);readerObjectURL=null;}const r=route();if(state.user&&state.isAdmin&&state.adminMustChange&&r!=='admin'){go('admin');return;}if(r==='login'||(!state.user&&!state.demo&&r!=='settings')){renderAuth();return;}if(r==='settings'){renderSettings();return;}if(r==='admin'){await renderAdmin({state,shell,modal,busy,toast,go,render});return;}if(r==='profile'){renderProfile({state,shell,icon,busy,modal,toast,refresh,render,go});deviceFiles.mount(document.querySelector('[data-device-cache]'));uiIcons();return;}if(r==='api'){await renderAPI(version);return;}if(r==='traffic'){renderTrafficUsage({shell,api});return;}if(r==='trash'){renderTrash();return;}if(r==='author-directory'){await authorUI.renderList(()=>version===renderVersion);return;}if(r.startsWith('author/')){await authorUI.renderDetail(decodeURIComponent(r.slice(7)),()=>version===renderVersion);return;}if(r==='chat'){shell('AI 对话分析','<div class="content chat-page"><div id="chat-page-root"></div></div>');await chatUI.mount(document.querySelector('#chat-page-root'));return;}if(r==='literature-search'){renderLiteratureSearch();return;}if(r==='citations'||r==='authors'||r==='research'){if(location.hash.includes('scope=selected')&&state.scope===null){try{state.scope=JSON.parse(sessionStorage.getItem('pa-network-scope')||'null');}catch{state.scope=null;}}const profiles=r==='authors'?await authorUI.networkProfiles().catch(err=>{fail(err);return [];}):[];if(version===renderVersion)renderNetwork(r,profiles);return;}if(r.startsWith('paper/')){await renderReader(decodeURIComponent(r.slice(6)),version);return;}if(r==='favorites')state.tab='favorites';renderLibrary();}
 function goBack(fallback){
   if(history.state?.paFrom)history.back();else go(fallback);
 }
