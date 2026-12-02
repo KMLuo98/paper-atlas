@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {AUTOMATIC_AUTHOR_RESUME_AT, automaticAuthorUpdateDelay} from '../supabase/functions/_shared/author-update-pause.js';
 import assert from 'node:assert/strict';
 import {buildAuthorDirectory,profiledAuthorNetwork,formattedAuthorName,publishedPaper,filterAuthors,authorEnrichmentTasks,authorEnrichmentKey,authorPhotoInputsChanged,authorIndexValue,authorInstitutions} from '../supabase/functions/_shared/author-directory.js';
 import {validateAuthorPatch,authorAction} from '../supabase/functions/_shared/author-actions.js';
@@ -68,7 +69,8 @@ test('default author work reuses completed results, retries after new papers, an
  assert.deepEqual(authorEnrichmentTasks([p]).map(t=>t.kind),['information']);
 });
 
-test('one-click photo matching saves only verified matches and never overwrites a manual photo',async()=>{
+test('one-click photo matching saves only verified matches and never overwrites a manual photo',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:AUTOMATIC_AUTHOR_RESUME_AT});
  const uid='12345678-1234-1234-1234-123456789012';
  for(const scenario of ['verified','ambiguous','manual-race']){
   const row={id:'saved',user_id:uid,source_key:'orcid:'+orcid,identity_keys:['orcid:'+orcid],first_name:'Jun-an',last_name:'Lu',orcid,aliases:[],photo_path:'',photo_source:''},uploads=[];
@@ -93,7 +95,8 @@ test('photo misses are invalidated by identity edits but not alias order or unch
  const first=authorEnrichmentKey(p,'information');assert.notEqual(first,authorEnrichmentKey({...p,aliases:[...p.aliases,'Another name']},'information'));
 });
 
-test('backend remembers a no-information result and retries only when the author inputs change',async()=>{
+test('backend remembers a no-information result and retries only when the author inputs change',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:AUTOMATIC_AUTHOR_RESUME_AT});
  const row={id:'saved',user_id:'owner',source_key:'orcid:'+orcid,identity_keys:['orcid:'+orcid],first_name:'Jun-an',last_name:'Lu',orcid,aliases:[],updated_at:'2026-10-25T00:00:00Z'};let calls=0;
  const service={from:()=>{let patch;return {select(){return this;},eq(){return this;},order(){return this;},range:async()=>({data:[{...row}]}),update(value){patch=value;return this;},single:async()=>{if(patch)Object.assign(row,patch);return {data:{...row}};}};}};
  class HTTPError extends Error{constructor(status,message){super(message);this.status=status;}}
@@ -135,4 +138,25 @@ test('author merge is owner scoped, keeps the target name and rejects conflictin
  assert.equal(profile.first_name,'Jun-an');
  assert(profile.identity_keys.includes('profile:source'));
  assert.equal(writes.length,1);
+});
+
+test('automatic author enrichment is paused until the quota reset before loading author data', async t => {
+  const now = AUTOMATIC_AUTHOR_RESUME_AT - 1500;
+  assert.equal(automaticAuthorUpdateDelay(now), 1500);
+  assert.equal(automaticAuthorUpdateDelay(AUTOMATIC_AUTHOR_RESUME_AT), 0);
+  t.mock.timers.enable({apis:['Date'],now});
+  class HTTPError extends Error {
+    constructor(status,message,retryAfter) {super(message);this.status=status;this.retryAfter=retryAfter;}
+  }
+  const noReads = {from() {assert.fail('Paused work must not read the library');}};
+  for (const action of ['author_match_information','author_match_photo','author_keywords']) {
+    await assert.rejects(authorAction({service:noReads,body:{action,automatic:true},HTTPError}),
+      error=>error.status===429 && error.retryAfter===2);
+  }
+  const missingAuthor = {from() {
+    return {select(){return this;},eq(){return this;},order(){return this;},range:async()=>({data:[]})};
+  }};
+  const manual = {action:'author_keywords',author_key:'manual-never-existed',fill_missing_only:true};
+  await assert.rejects(authorAction({service:missingAuthor,userId:'owner',body:manual,allPapers:async()=>[],HTTPError}),
+    error=>error.status===404);
 });

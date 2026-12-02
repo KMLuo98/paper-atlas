@@ -53,7 +53,7 @@ async function model(system:string,input:unknown,json=false,maxTokens=8192){
 Deno.serve(async(req:Request)=>{
   const origin=req.headers.get('Origin')||'';
   const allowed=(env('ALLOWED_ORIGINS')||'https://kmluo98.github.io,http://127.0.0.1:5173').split(',').map(s=>s.trim());
-  const headers:Record<string,string>={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Vary':'Origin','Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Access-Control-Allow-Methods':'POST, OPTIONS'};
+  const headers:Record<string,string>={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Vary':'Origin','Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Expose-Headers':'Retry-After'};
   if(origin&&allowed.includes(origin))headers['Access-Control-Allow-Origin']=origin;
   const json=(data:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(data),{status,headers:{...headers,...extra}});
   if(origin&&!allowed.includes(origin))return json({error:'此网页来源未获允许'},403);

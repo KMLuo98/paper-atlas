@@ -1,4 +1,5 @@
 import {cachedAuthorPhotos,cacheUploadedAuthorPhoto,clearAuthorPhotoCache} from './author-photo-cache.js';
+import {automaticAuthorUpdateDelay} from '../supabase/functions/_shared/author-update-pause.js';
 import {sameAuthor} from '../supabase/functions/_shared/author-identity.js';
 import {authorAffiliations,recentAuthorAffiliations,countryName} from '../supabase/functions/_shared/author-affiliations.js';
 import {db, api, ensureStorageSpace} from './cloud.js';
@@ -332,7 +333,7 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     d.el.querySelector('#author-edit-match').onclick=event=>busy(event.currentTarget,async()=>{
       d.el.querySelector('#author-edit-match-status').textContent=l('正在查询免费公开来源和核对各项指标…','Searching free public sources and verifying metrics…');
       const id=ownerId();let result=await api('author_match_information',{author_key:person.key,automatic:false,refresh_metrics:true});if(id!==ownerId())return;person=await updateProfile(result)||person;if((result.information_fields||[]).some(field=>['aliases','orcid'].includes(field))){result=await api('author_match_information',{author_key:person.key,automatic:false,refresh_metrics:true});if(id!==ownerId())return;person=await updateProfile(result)||person;}
-      if(!person.keywords?.length&&researchPapers(person).length){const r=await api('author_keywords',{author_key:person.key,automatic:true}).catch(()=>null);if(id!==ownerId())return;if(r?.profile)person=await updateProfile(r)||person;}if(!person.photo_path){const r=await api('author_match_photo',{author_key:person.key,automatic:true}).catch(()=>null);if(id!==ownerId())return;if(r?.profile)person=await updateProfile(r)||person;}
+      if(!person.keywords?.length&&researchPapers(person).length){const r=await api('author_keywords',{author_key:person.key,fill_missing_only:true}).catch(()=>null);if(id!==ownerId())return;if(r?.profile)person=await updateProfile(r)||person;}if(!person.photo_path){const r=await api('author_match_photo',{author_key:person.key,fill_missing_only:true}).catch(()=>null);if(id!==ownerId())return;if(r?.profile)person=await updateProfile(r)||person;}
       updatePhotoPreview(person);const form=d.el.querySelector('form');for(const field of ['first_name','last_name','institution','email','orcid','profile_url','scholar_url','researchgate_url']){const input=form.querySelector('[name='+field+']');if(input&&!input.value)input.value=person[field]||'';}const aliases=form.querySelector('[name=aliases]');if(!aliases.value.trim())aliases.value=person.aliases.join('\n');const keywords=form.querySelector('[name=research_keywords]');if(!keywords.value.trim())keywords.value=person.keywords.map(k=>k.zh+(k.en?' | '+k.en:'')).join('\n');paintAcademic();const missing=['scholar_url','researchgate_url'].filter(f=>!person[f]).length+['publications','citations','h_index','i10_index'].filter(f=>!Number.isSafeInteger(person.academic_metrics?.best?.[f]?.value)).length;d.el.querySelector('#author-edit-match-status').textContent=missing?l('已补全可核实的空缺；仍有 ','Filled verifiable gaps; ')+missing+l(' 项学术主页或指标未取得可靠来源，保持空白。',' academic profile or metric fields remain without a verified source.'):l('已重新核对学术指标，学术主页与指标已齐全。','Academic profiles and metrics are complete after checking again.');if(missing&&(result.information_diagnostics||[]).some(source=>source.blocked||source.failed))d.el.querySelector('#author-edit-match-status').append(document.createTextNode(getLanguage()==='en'?' Some public sources could not be read; this does not mean the author has no metrics.':' 部分公开来源无法读取，不代表作者没有这些指标。'));toast(l('空缺信息匹配已完成','Missing information lookup complete'));
     });
     d.el.querySelector('form').onsubmit = event => {event.preventDefault();return busy(event.currentTarget.querySelector('[type=submit]'), async () => {
@@ -382,11 +383,12 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
     clearTimeout(repaintTimer);repaintTimer=setTimeout(()=>{if(document.querySelector('#authors-results'))listPaint?.();else if(location.hash.startsWith('#/author/')&&!document.querySelector('.dialog-backdrop')&&!document.activeElement?.matches('input,textarea,select')){const key=decodeURIComponent(location.hash.slice('#/author/'.length));if(key==='profile:'+profile.id||profile.identity_keys?.includes(key))renderDetail(key,()=>location.hash==='#/author/'+encodeURIComponent(key)).catch(error=>toast(error.message));}},500);
   }
   async function startMaintenance({photosOnly=false,information=false,force=false,authorKeys=null}={}){
-    if(!state.user||state.demo||state.isAdmin||paused&&!force)return;
+    const allowed = () => force || (!paused && automaticAuthorUpdateDelay() === 0);
+    if(!state.user||state.demo||state.isAdmin||!allowed())return;
     switchOwner();
     const id=ownerId(), prior=JSON.stringify(profiles.map(p=>[p.id,p.updated_at]));
     await load();
-    if(id!==ownerId()||!state.user||paused&&!force)return;
+    if(id!==ownerId()||!state.user||!allowed())return;
     if(maintenance?.running){
       if(force&&(photosOnly||information)){
         pendingRequest={photosOnly,information,force,authorKeys};
@@ -486,7 +488,11 @@ export function createAuthorDirectory({state, shell, icon, modal, busy, toast, g
       }
     }
   }
-  function scheduleAutomatic(){if(!state.user||state.demo||state.isAdmin)return;clearTimeout(maintenanceTimer);maintenanceTimer=setTimeout(()=>startMaintenance().catch(error=>toast(error.message)),1400);}
+  function scheduleAutomatic() {
+    clearTimeout(maintenanceTimer);
+    if (!state.user || state.demo || state.isAdmin || automaticAuthorUpdateDelay() > 0) return;
+    maintenanceTimer = setTimeout(() => startMaintenance().catch(error => toast(error.message)), 1400);
+  }
   document.addEventListener('click',event=>{const back=event.target.closest?.('[data-author-back]');if(!back||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();goBack('author-directory');});
   document.addEventListener('pa-authors-changed',event=>{
     switchOwner();
