@@ -5,17 +5,19 @@ export const mailBackends=[
 export let activeMailBackend=mailBackends[0];
 export let mailReplica=null;
 export const isAvailabilityFailure=status=>status===402||status>=500&&status<=504;
-export async function selectMailBackend({request=globalThis.fetch,timeout=4000}={}){
+export async function selectMailBackend({request=globalThis.fetch,timeout=8000}={}){
  const [primary,standby]=mailBackends;
- try{const response=await request(primary.url+'/auth/v1/health',{headers:{apikey:primary.key},signal:AbortSignal.timeout(timeout)});if(!isAvailabilityFailure(response.status)){activeMailBackend=primary;mailReplica=null;return primary;}}catch{}
- try{
-  const response=await request(standby.url+'/functions/v1/mail-status',{headers:{apikey:standby.key},signal:AbortSignal.timeout(timeout)});
-  const value=response.ok?await response.json():null;
-  if(value?.replica?.database_ready===true&&['snapshot','standby'].includes(value.replica.mode)){
-   activeMailBackend=standby;mailReplica=value.replica;return standby;
-  }
- }catch{}
- activeMailBackend=primary;mailReplica=null;return primary;
+ const status=async backend=>{try{const response=await request(backend.url+'/functions/v1/mail-status',{headers:{apikey:backend.key},cache:'no-store',signal:AbortSignal.timeout(timeout)});return response.ok?(await response.json())?.replica:null;}catch{return null;}};
+ const next=await status(standby);
+ // The new organization is the designated writer. Never switch writes back merely because an old quota reset.
+ if(next?.database_ready===true&&['primary','snapshot','standby'].includes(next.mode)){
+  activeMailBackend=standby;mailReplica=next;return standby;
+ }
+ const previous=await status(primary);
+ if(previous?.database_ready===true&&previous.mode==='snapshot'&&previous.read_only===true){
+  activeMailBackend=primary;mailReplica=previous;return primary;
+ }
+ throw Error('当前邮箱服务暂时无法连接，请稍后重新加载。');
 }
 export async function loadTrafficUsage(request=globalThis.fetch){
  const values=await Promise.allSettled(mailBackends.map(async backend=>{const r=await request(backend.url+'/functions/v1/mail-status',{headers:{apikey:backend.key},cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('Unavailable');return {backend,report:await r.json()};}));

@@ -8,7 +8,7 @@ export function replicaPermission(state,name,action){
  if(state.mode==='primary')return '';
  if(!state.database_ready)return '备用数据库尚未完成校验';
  if(state.writes_ready&&state.files_ready&&state.mode==='standby')return '';
- if(['avatar_thumbnail','avatar_original','attachment','raw'].includes(action))return '附件和头像文件尚未复制，原项目恢复后可继续读取';
+ if(['avatar_thumbnail','avatar_original','attachment','raw'].includes(action))return state.files_ready?'':'附件和头像文件尚未复制，原项目恢复后可继续读取';
  return reads[name]?.has(action)?'':'当前连接的是只读备用快照，暂不执行发送、同步或修改';
 }
 export async function replicaPolicy(service,name,action){
