@@ -5,7 +5,7 @@ const project = 'https://supabase.com/dashboard/project/';
 const usage = 'https://supabase.com/dashboard/org/';
 const roles = {
   archive: {project: 'fubuikclgsgcxviymshr', organization: 'pyuefjcsvkjpupoqvsys'},
-  library: {project: 'cyslrsdcnbgatjrxgppz'}
+  library: {project: 'cyslrsdcnbgatjrxgppz', organization: 'nfjgbarozxabdmbomeen'}
 };
 const local = (zh, en) => getLanguage() === 'en' ? en : zh;
 const gb = bytes => `${(bytes / 1_000_000_000).toLocaleString(getLanguage(), {maximumFractionDigits: 2})} GB`;
