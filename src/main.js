@@ -12,7 +12,7 @@ import './pdf-editor.css';
 import {referencesMarkup,openReferencesEditor,mountPaperSupplements} from './paper-extras.js';
 import {installHelpTooltips} from './help-tooltips.js';
 import {createAuthorDirectory} from './author-directory.js';
-import {cachedAuthorPhotos} from './author-photo-cache.js';
+import {cachedAuthorPhotos,restoreCachedAvatars} from './author-photo-cache.js';
 import {getLanguage,installI18n} from './i18n.js';
 import {renderAdmin} from './admin.js';
 import {mergePaperPDFs} from './paper-downloads.js';
@@ -37,7 +37,7 @@ import {installOfflineLibrary} from './offline-library.js';
 import {renderTrafficUsage} from './traffic-usage.js';
 import './traffic-usage.css';
 import { createIcons, Languages, ArrowLeft, ArrowRight, ArrowUpRight, Bookmark, Braces, ChevronRight, CircleHelp, CircleUserRound, Clock3, Cloud, CloudUpload, Copy, Database, Download, ExternalLink, Files, FileText, FolderOpen, Image, Info, KeyRound, LibraryBig, Lightbulb, List, ListChecks, LogOut, MailCheck, Maximize, MoveUpRight, Plus, Quote, RefreshCw, RotateCcw, Scan, Search, SearchX, Settings2, ShieldCheck, Sparkles, SquarePen, Star, Tags, Trash2, Type, UsersRound, Waypoints, X, Ellipsis, LayoutGrid } from 'lucide';
-import { db, configured, cloudConfig, api, deviceLibrary, forgetDeviceLibrary, libraryChanged, savedSessionUser, updatePaper, ensureStorageSpace, rememberSession } from './cloud.js';
+import { db, configured, cloudConfig, usesHostedProject, api, deviceLibrary, forgetDeviceLibrary, libraryChanged, savedSessionUser, updatePaper, ensureStorageSpace, rememberSession } from './cloud.js';
 import {authErrorMessage} from './auth-request.js';
 import { escapeHTML as e, filename, searchPapers, exportCitations, authorNetwork, citationNetwork, safeURL, journalFull, journalShort, normalizeKeywordPairs, keywordFields } from './core.js';
 import { drawNetwork } from './network.js';
@@ -284,7 +284,12 @@ function applyLibrarySnapshot(owner, snapshot) {
 async function syncDeviceLibrary() {
   const owner = state.user?.id, device = deviceLibrary(owner);
   if (!device) return false;
-  const changed = applyLibrarySnapshot(owner, await device.sync());
+  const snapshot = await device.sync();
+  const changed = applyLibrarySnapshot(owner, snapshot);
+  if (snapshot && usesHostedProject && state.user?.id === owner) {
+    const paths = [snapshot.profile?.avatar_path, ...snapshot.authors.map(author => author.photo_path)];
+    restoreCachedAvatars(db, owner, paths, {active:()=>state.user?.id === owner}).catch(() => {});
+  }
   if (state.user?.id === owner && !state.batchBusy) deviceFiles.sync();
   return changed;
 }

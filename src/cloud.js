@@ -15,6 +15,7 @@ const saved = (() => {
 })();
 export const cloudConfig={url:import.meta.env.VITE_SUPABASE_URL||saved.url||projectConfig.url,key:import.meta.env.VITE_SUPABASE_ANON_KEY||saved.key||projectConfig.key};
 export const configured=Boolean(cloudConfig.url&&cloudConfig.key);
+export const usesHostedProject = cloudConfig.url.replace(/\/+$/, '') === projectConfig.url;
 const sessionKey=configured?'sb-'+new URL(cloudConfig.url).hostname.split('.')[0]+'-auth-token':'';
 const sessionStore=configured?createAuthSessionStorage(localStorage,sessionStorage,sessionKey):null;
 export const db=configured?createClient(cloudConfig.url,cloudConfig.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storageKey:sessionKey,storage:sessionStore}}):null;
@@ -28,7 +29,8 @@ export function savedSessionUser() {
 const deviceLibraries = new Map();
 export function deviceLibrary(owner) {
   if (!owner || !db) return null;
-  if (!deviceLibraries.has(owner)) deviceLibraries.set(owner, createDeviceLibrary({db, project: cloudConfig.url, owner}));
+  if (!deviceLibraries.has(owner)) deviceLibraries.set(owner, createDeviceLibrary({db, project: cloudConfig.url, owner,
+    archiveProject: usesHostedProject ? archiveProjectURL : undefined}));
   return deviceLibraries.get(owner);
 }
 export function forgetDeviceLibrary(owner) {

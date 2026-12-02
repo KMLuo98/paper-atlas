@@ -86,3 +86,30 @@ test('metadata and paper files persist across new sessions on the same device', 
   await assert.rejects(other.file('owner/1.pdf'),/Invalid library file/);
   assert.equal(downloads,1);
 });
+
+test('the same account can still read an archived PDF cached before switching projects', async () => {
+  const stores = new Map();
+  const storage = {
+    async has(name) {return stores.has(name);},
+    async open(name) {
+      if (!stores.has(name)) {
+        const files = new Map();
+        stores.set(name, {
+          async match(key) {return files.get(key)?.clone();},
+          async put(key,response) {files.set(key,response.clone());},
+          async keys() {return [...files.keys()].map(url=>({url}));}
+        });
+      }
+      return stores.get(name);
+    }
+  };
+  const db = {storage:{from() {assert.fail('The PDF is already available on this device');}}};
+  const old = 'https://archive.example.test', current = 'https://library.example.test';
+  const offline = createDeviceLibrary({db, storage, owner:'owner', project:old});
+  await offline.saveFile('owner/archive.pdf',new Blob(['archive'],{type:'application/pdf'}));
+  const migrated = createDeviceLibrary({db, storage, owner:'owner', project:current, archiveProject:old});
+  assert.equal(await (await migrated.file('owner/archive.pdf')).text(),'archive');
+  assert.deepEqual(await migrated.cachedFilePaths(new Map([['owner/archive.pdf',7]])),new Set(['owner/archive.pdf']));
+  const anotherAccount = createDeviceLibrary({db, storage, owner:'other', project:current, archiveProject:old});
+  assert.equal((await anotherAccount.cachedFilePaths(new Map([['owner/archive.pdf',7]]))).size,0);
+});

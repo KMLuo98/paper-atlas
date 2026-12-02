@@ -12,9 +12,11 @@ export function libraryFiles(papers, {includeTrash = false} = {}) {
   return files;
 }
 
-export function createDeviceLibrary({db, project, owner, storage = globalThis.caches, preferences = globalThis.localStorage,
+export function createDeviceLibrary({db, project, owner, archiveProject, storage = globalThis.caches, preferences = globalThis.localStorage,
   origin = globalThis.location?.origin || 'https://paper-atlas.local', locks = globalThis.navigator?.locks, fetcher = fetch}) {
-  const name = `paper-atlas-device-v1:${project}:${owner}`;
+  const cacheName = url => `paper-atlas-device-v1:${url}:${owner}`;
+  const name = cacheName(project);
+  const archiveName = archiveProject && archiveProject !== project ? cacheName(archiveProject) : null;
   const base = new URL('/__paper_atlas_device__/', origin);
   const metadata = new URL('metadata', base).href;
   const fileURL = path => new URL('file/' + encodeURIComponent(path), base).href;
@@ -23,8 +25,12 @@ export function createDeviceLibrary({db, project, owner, storage = globalThis.ca
     path.split('/').every(part => part && part !== '.' && part !== '..');
   const inFlight = new Map();
   const unplug = new AbortController();
-  let storeTask, syncTask, snapshot, closed = false;
+  let storeTask, archiveTask, syncTask, snapshot, closed = false;
   const store = () => storeTask ??= (storage?.open(name) ?? Promise.resolve(null)).catch(() => null);
+  const archiveStore = () => archiveTask ??= (async () => {
+    if (!archiveName || !await storage?.has?.(archiveName)) return null;
+    return storage.open(archiveName);
+  })().catch(() => null);
   const withLock = (key, task) => locks?.request(name + ':' + key, task) ?? task();
 
   async function read(url) {
@@ -88,7 +94,9 @@ export function createDeviceLibrary({db, project, owner, storage = globalThis.ca
     if (!inFlight.has(path)) {
       const task = withLock('file:' + path, async () => {
         if (closed) throw new Error('Library session ended');
-        const cached = await read(fileURL(path));
+        const url = fileURL(path);
+        const cached = await read(url) || await (await archiveStore())?.match(url).catch(() => undefined);
+        if (closed) throw new Error('Library session ended');
         if (cached) return {blob: await cached.blob(), saved: true};
         const {data, error} = await db.storage.from('papers').createSignedUrl(path, 600);
         if (error) throw error;
@@ -104,9 +112,9 @@ export function createDeviceLibrary({db, project, owner, storage = globalThis.ca
   }
   async function cachedFilePaths(files) {
     try {
-      const cache = await store();
-      if (!cache) return new Set();
-      const keys = new Set((await cache.keys()).map(key => key.url));
+      const caches = await Promise.all([store(), archiveStore()]);
+      const entries = await Promise.all(caches.filter(Boolean).map(cache => cache.keys()));
+      const keys = new Set(entries.flat().map(key => key.url));
       return new Set([...files.keys()].filter(path => keys.has(fileURL(path))));
     } catch {return new Set();}
   }

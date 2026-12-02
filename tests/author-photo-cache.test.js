@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cachedAuthorPhotos,clearAuthorPhotoCache} from '../src/author-photo-cache.js';
+import {cachedAuthorPhotos,clearAuthorPhotoCache,restoreCachedAvatars} from '../src/author-photo-cache.js';
 
 function fixture(){
   const stores=new Map(),requests=[],fetches=[];
   const storage={
+    async has(name){return stores.has(name);},
     async open(name){
       if(!stores.has(name))stores.set(name,new Map());
       const rows=stores.get(name);
@@ -70,5 +71,29 @@ test('an unavailable thumbnail leaves the placeholder without requesting a full-
   db.functions.invoke=async()=>({data:{thumbnails:[]}});
   db.storage.from=()=>assert.fail('A small avatar must not request the original');
   assert.equal((await cachedAuthorPhotos(db,owner,[path],{storage,fetcher})).size,0);
+  clearAuthorPhotoCache(owner);
+});
+
+test('cached owned avatars can be restored without replacing an existing cloud object', async()=>{
+  const {db,storage,fetcher}=fixture(),owner='migration-owner',path=owner+'/a.jpg';
+  await cachedAuthorPhotos(db,owner,[path],{storage,fetcher,variant:'original'});
+  await cachedAuthorPhotos(db,owner,[path],{storage,fetcher});
+  const preferences = new Map();
+  const settings = {getItem:key=>preferences.get(key),setItem:(key,value)=>preferences.set(key,value)};
+  const uploads = new Map();
+  db.storage.from = bucket => {
+    assert.equal(bucket,'avatars');
+    return {async upload(key,blob,options) {
+      assert.equal(options.upsert,false);
+      uploads.set(key,blob.size);
+      return {error:key === path ? {statusCode:'409'} : null};
+    }};
+  };
+  await restoreCachedAvatars(db,owner,[path,owner+'/missing.jpg','other/private.jpg'],{storage,preferences:settings});
+  assert.deepEqual(uploads,new Map([[path,70000],[owner+'/thumb-v1/a.jpg.jpg',700]]));
+  clearAuthorPhotoCache(owner);
+  uploads.clear();
+  await restoreCachedAvatars(db,owner,[path],{storage,preferences:settings});
+  assert.equal(uploads.size,0);
   clearAuthorPhotoCache(owner);
 });

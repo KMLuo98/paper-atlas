@@ -1,6 +1,7 @@
-import {ownedAvatarPath, AVATAR_FILE_MAX_BYTES, AVATAR_THUMBNAIL_BATCH, AVATAR_THUMBNAIL_MAX_BYTES} from '../supabase/functions/_shared/avatar-files.js';
+import {avatarThumbnailPath, ownedAvatarPath, AVATAR_FILE_MAX_BYTES, AVATAR_THUMBNAIL_BATCH, AVATAR_THUMBNAIL_MAX_BYTES} from '../supabase/functions/_shared/avatar-files.js';
 
 const owners = new Map();
+const restores = new Map();
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_ITEMS = 2000;
 const IMAGE_TYPES = new Set(['image/jpeg','image/png','image/webp']);
@@ -73,8 +74,43 @@ export function cacheUploadedAuthorPhoto(owner, path, blob) {
 export function clearAuthorPhotoCache(owner, {forget=false, storage=globalThis.caches}={}) {
   const cache = owners.get(owner);
   owners.delete(owner);
+  restores.delete(owner);
   if (cache) for (const row of cache.entries.values()) URL.revokeObjectURL(row.url);
   if (owner && forget) return storage?.delete(storeName(owner)).catch(() => {});
+}
+
+export function restoreCachedAvatars(db, owner, paths, {storage=globalThis.caches, preferences=globalThis.localStorage, active=()=>true}={}) {
+  if (restores.has(owner)) return restores.get(owner);
+  const cache = ownerCache(owner);
+  const current = () => owners.get(owner) === cache && active();
+  const onceKey = 'paper-atlas-restore-avatar-cache-v1:' + owner;
+  const wanted = [...new Set(paths.filter(path => ownedAvatarPath(owner, path)))];
+  const restore = (async () => {
+    if (!wanted.length || !current()) return;
+    try {if (preferences?.getItem(onceKey) === 'done') return;} catch {}
+    if (!await storage?.has?.(storeName(owner))) return;
+    const store = await openStore(storage, owner);
+    if (!store || !current()) return;
+    const bucket = db.storage.from('avatars');
+    let failed = false;
+    async function copy(path, variant) {
+      const blob = await localBlob(store, keyFor(path, variant), variant);
+      if (!blob || !current()) return;
+      const target = variant === 'thumbnail' ? avatarThumbnailPath(path) : path;
+      const {error} = await bucket.upload(target, blob, {upsert:false, contentType:blob.type, cacheControl:'3600'});
+      if (error && Number(error.statusCode ?? error.status) !== 409) failed = true;
+    }
+    for (let start = 0; start < wanted.length && current(); start += 4) {
+      const batch = wanted.slice(start, start + 4);
+      const results = await Promise.allSettled(batch.flatMap(path => [copy(path, 'original'), copy(path, 'thumbnail')]));
+      if (results.some(result => result.status === 'rejected')) failed = true;
+    }
+    if (!failed && current()) {
+      try {preferences?.setItem(onceKey, 'done');} catch {}
+    }
+  })();
+  restores.set(owner, restore);
+  return restore;
 }
 
 export async function cachedAuthorPhotos(db, owner, paths, {variant='thumbnail', fetcher=fetch, storage=globalThis.caches}={}) {
