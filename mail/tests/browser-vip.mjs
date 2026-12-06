@@ -15,7 +15,7 @@ try{
   if(width<700){await page.locator('.mobile-menu').click();await page.waitForTimeout(250);}
   const sidebarAvatar=await page.locator('.profile-chip .vip-profile-avatar>.avatar').boundingBox();assert.ok(sidebarAvatar?.width>24&&sidebarAvatar.height>24,'The sidebar avatar must not collapse beneath its VIP badge');
   if(vip){await page.locator('.profile-chip').scrollIntoViewIfNeeded();await page.screenshot({path:'test-results/vip-'+engine+'-'+width+'.png',fullPage:true});}
-  await page.locator('[data-action=nav][data-view=settings]').click();await page.locator('#preferences-form').waitFor();assert.match(await page.locator('.mini-pill').innerText(),vip?/GPT/:/DEEPSEEK/);assert.deepEqual(errors,[]);
+  await page.locator('[data-action=nav][data-view=settings]').click();await page.locator('#preferences-form').waitFor();assert.match(await page.locator('.mini-pill').innerText(),vip?/ChatGPT/:/DEEPSEEK/);assert.deepEqual(errors,[]);
   await context.close();
  }
  // A fast status response while the startup list is still loading must override the old cached tier.
