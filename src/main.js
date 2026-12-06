@@ -47,12 +47,18 @@ import { drawNetwork } from './network.js';
 
 const app=document.querySelector('#app');
 installHelpTooltips(document);
-const state={user:null,profile:null,papers:[],authorProfiles:null,demo:false,query:'',tab:'all',journal:'',journals:null,years:null,groupSize:2,sort:null,sortDirection:'desc',view:'list',selected:new Set(),tag:'',scope:null,loading:false,authMode:'login',avatarURL:null,batchBusy:false,isAdmin:false,adminMustChange:false,isVip:false};
+const state={user:null,profile:null,papers:[],authorProfiles:null,demo:false,query:'',tab:'all',journal:'',journals:null,years:null,groupSize:2,sort:null,sortDirection:'desc',view:'list',selected:new Set(),tag:'',scope:null,loading:false,authMode:'login',avatarURL:null,batchBusy:false,isAdmin:false,adminMustChange:false,isVip:null};
+const vipModelName='ChatGPT';
+const vipDescription='VIP · '+vipModelName;
+function currentModelName() {
+  if(state.isVip===null)return '';
+  return state.isVip?vipModelName:'DeepSeek';
+}
 const icon=(name,extra='')=>`<i data-lucide="${name}" class="icon ${extra}" aria-hidden="true"></i>`;
 const uiIcons=()=>createIcons({icons:{Languages,ArrowLeft,ArrowRight,ArrowUpRight,Bookmark,Braces,ChevronRight,CircleHelp,CircleUserRound,Clock3,Cloud,CloudUpload,Copy,Database,Download,ExternalLink,Files,FileText,FolderOpen,Image,Info,KeyRound,LibraryBig,Lightbulb,List,ListChecks,LogOut,MailCheck,Maximize,MoveUpRight,Plus,Quote,RefreshCw,RotateCcw,Scan,Search,SearchX,Settings2,ShieldCheck,Sparkles,SquarePen,Star,Tags,Trash2,Type,UsersRound,Waypoints,X,Ellipsis,LayoutGrid},attrs:{'aria-hidden':'true'}});
 let graphCleanup=null,readerCleanup=null,readerObjectURL=null,renderVersion=0;
 let librarySnapshot, syncTimer;
-const chatUI=createChatUI({user:()=>state.user,toast,go});
+const chatUI=createChatUI({user:()=>state.user,modelName:currentModelName,toast,go});
 const authorUI=createAuthorDirectory({state,shell,icon,modal,busy,toast,go,goBack,uiIcons,syncMetadata:syncDeviceLibrary});
 const deviceFiles=createDeviceFilesPanel({
   owner:()=>state.user?.id, project:cloudConfig.url, papers:()=>state.papers, authors:()=>state.authorProfiles || [], profile:()=>state.profile,
@@ -63,24 +69,28 @@ function avatarMarkup(){return state.avatarURL&&!state.demo?'<img src="'+e(state
 
 function workspaceAvatar(header=false) {
   const label=getLanguage()==='en'?'Personal settings':'个人设置';
-  return `<span class="workspace-avatar-frame" ${state.isVip?'data-vip-avatar title="VIP · GPT"':''}>
-    <button type="button" class="avatar${header?' header-avatar':''}" data-nav="profile" data-workspace-avatar aria-label="${label}" ${state.isVip?'aria-description="VIP · GPT"':''}>${avatarMarkup()}</button>
+  return `<span class="workspace-avatar-frame" ${state.isVip?`data-vip-avatar title="${vipDescription}"`:''}>
+    <button type="button" class="avatar${header?' header-avatar':''}" data-nav="profile" data-workspace-avatar aria-label="${label}" ${state.isVip?`aria-description="${vipDescription}"`:''}>${avatarMarkup()}</button>
     <span class="workspace-vip-badge" aria-hidden="true"></span>
   </span>`;
 }
 function updateVipStatus(enabled) {
-  state.isVip=enabled===true;
+  const isVip=enabled===true;
+  if(state.isVip===isVip)return;
+  state.isVip=isVip;
   app.querySelectorAll('.workspace-avatar-frame').forEach(frame=>{
     frame.toggleAttribute('data-vip-avatar',state.isVip);
     const button=frame.querySelector('button');
     if(state.isVip){
-      frame.title='VIP · GPT';
-      button.setAttribute('aria-description','VIP · GPT');
+      frame.title=vipDescription;
+      button.setAttribute('aria-description',vipDescription);
     }else{
       frame.removeAttribute('title');
       button.removeAttribute('aria-description');
     }
   });
+  chatUI.updateModelLabels();
+  syncModelSettings();
 }
 function publicationLabel(p){return journalFull(p)||(p.publication_status==='unpublished'?'未发表':'待识别');}
 function keywordBadges(p,limit=window.matchMedia('(max-width:700px)').matches?2:6){const pairs=normalizeKeywordPairs(p.keyword_pairs);const words=pairs.length?pairs:(p.keywords||[]).filter(k=>/[\p{Script=Han}]/u.test(k)).map(zh=>({zh,en:''}));if(!words.length)return '<span class="muted">中文关键词待整理</span>';const badge=(k,i)=>'<span class="badge keyword-chip '+(i%3===1?'warm':'')+'" title="'+e(k.en)+'">'+e(getLanguage()==='en'&&k.en?k.en:k.zh)+'</span>';return words.slice(0,limit).map(badge).join('')+(words.length>limit?'<details class="keyword-more"><summary>+'+(words.length-limit)+'</summary><div class="keyword-popover">'+words.slice(limit).map(badge).join('')+'</div></details>':'');}
@@ -308,15 +318,31 @@ function settingsDialog(){
   bindSettings(dialog.el);
 }
 
+function syncModelSettings() {
+  const settings=app.querySelector('[data-model-settings]');
+  if(!settings)return;
+  const t = settingsText;
+  const name=currentModelName();
+  app.querySelector('[data-model-service]').textContent=name
+    ? t(`当前账号使用 ${name}。模型请求由服务端发出。`, `This account uses ${name}. Model requests run on the server.`)
+    : t('模型请求由服务端发出，支持 OpenAI 兼容的 Chat Completions API。', 'Model requests run on the server using an OpenAI-compatible Chat Completions API.');
+  const showSettings=Boolean(name)||!state.user;
+  settings.parentElement.hidden=!showSettings;
+  if(!showSettings){
+    settings.textContent='';
+    return;
+  }
+  const model=t('你的模型名称', 'YOUR_MODEL_NAME');
+  const secret=t('在 Supabase Secrets 填写', 'SET_IN_SUPABASE_SECRETS');
+  const variables=state.isVip
+    ? ['OPENAI_MODEL='+model, 'OPENAI_API_KEY='+secret]
+    : ['LLM_BASE_URL=https://api.deepseek.com', 'LLM_MODEL='+model, 'LLM_API_KEY='+secret];
+  settings.textContent=[...variables,'ALLOWED_ORIGINS=https://kmluo98.github.io'].join('\n');
+}
+
 function renderSettings(){
   const t = settingsText;
   const title = t('云端设置', 'Cloud settings');
-  const modelSettings = [
-    'LLM_BASE_URL=https://api.deepseek.com',
-    'LLM_MODEL=' + t('你的模型名称', 'YOUR_MODEL_NAME'),
-    'LLM_API_KEY=' + t('在 Supabase Secrets 填写', 'SET_IN_SUPABASE_SECRETS'),
-    'ALLOWED_ORIGINS=https://kmluo98.github.io'
-  ].join('\n');
   shell(title, `<div class="content settings-page">
     ${settingsPageHeading(title, {back:settingsBackButton()})}
     <div class="settings-grid">
@@ -329,8 +355,8 @@ function renderSettings(){
       </section>
       <section class="settings-card settings-panel">
         ${settingsSectionHeading(icon, 'sparkles', t('大模型服务', 'Model service'))}
-        <p>${t('模型请求由服务端发出，支持 OpenAI 兼容的 Chat Completions API。', 'Model requests run on the server using an OpenAI-compatible Chat Completions API.')}</p>
-        <pre class="api-code"><code>${e(modelSettings)}</code></pre>
+        <p data-model-service></p>
+        <pre class="api-code" hidden><code data-model-settings></code></pre>
       </section>
       <section class="settings-card settings-panel">
         ${settingsSectionHeading(icon, 'mail-check', t('邮箱与账号', 'Email and accounts'))}
@@ -339,6 +365,7 @@ function renderSettings(){
       </section>
     </div>
   </div>`);
+  syncModelSettings();
   bindSettings(app);
   bindSettingsBack();
 }
@@ -558,7 +585,7 @@ function leaveWorkspace() {
   authorUI.reset?.();
   chatUI.reset();
   librarySnapshot = undefined;
-  Object.assign(state, {user:null, papers:[], authorProfiles:null, isAdmin:false, adminMustChange:false, isVip:false, profile:null, avatarURL:null});
+  Object.assign(state, {user:null, papers:[], authorProfiles:null, isAdmin:false, adminMustChange:false, isVip:null, profile:null, avatarURL:null});
   state.selected.clear();
 }
 async function init() {

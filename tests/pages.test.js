@@ -18,10 +18,10 @@ const people=[{name:'Alice',institution:'Example University'},{name:'Bob'},{name
 const papers=[{id:'one',title:'First network paper',journal:'PRE',published_at:'2020-05-01',authors:people.slice(0,2),keyword_pairs:pairs,status:'ready',citation_count:12,file_path:'owner/one.pdf'},{id:'two',title:'Second synchronization paper',journal:'Nature Communications',published_at:'2022-06-01',authors:people,keyword_pairs:pairs,status:'ready',references:[{title:'First network paper'}]},{id:'three',title:'Unpublished Chinese 中文稿件',publication_status:'unpublished',authors:[people[0]],keyword_pairs:pairs,status:'ready'}];
 function fixture(width=1280){const highlights=[];const {document,window}=parseHTML('<html><body><div id="app"></div><div id="toast"></div></body></html>'),store=new Map();const storage={getItem:key=>store.get(key)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
  window.matchMedia=query=>({matches:query.includes('min-width:851px')?width>=851:width<=700,addEventListener(){},removeEventListener(){}});window.HTMLElement.prototype.focus=()=>{};
- const context={...core,publisherKey,duplicatePaperGroups,mountMobileRail,publisherIcons:JSON.parse(fs.readFileSync(new URL('../src/publisher-icons.json',import.meta.url),'utf8')),normalizeDOI,bindDOIMatch,document,window,location:{hash:'#/library',pathname:'/paper-atlas/'},localStorage:storage,sessionStorage:storage,getLanguage:()=> 'zh',installI18n(){},createIcons(){},createAuthorDirectory:()=>({renderList(){},renderDetail(){}}),createChatUI:()=>({paint(){},reset(){},toggle(){},mount(){}}),createLibraryActions:()=>({uploadDialog(){},analyzePaper(){},batchAnalyze(){}}),configured:true,rememberSession(){},cloudConfig:{url:'https://example.supabase.co',key:'public'},db:{auth:{}},api:async()=>({}),updatePaper(){},deviceLibrary:()=>({readSnapshot:async()=>undefined,sync:async()=>({revision:'0',papers:[],authors:[],profile:{username:'Owner'}}),file:async()=>new Blob(['%PDF'],{type:'application/pdf'})}),createDeviceFilesPanel:()=>({mount(){},sync(){}}),installOfflineLibrary(){},libraryChanged(){},structuredClone,mountResponsivePDF:container=>{container.dataset.pdfMounted='yes';return()=>{};},openKeywordEditor,sortPapers,renderSummary,filterMarkup,bindFilters,filterPapers,collaborationGroups,cachedNetwork,cachedCollaborationGroups,passwordError,highlights,drawNetwork:(_svg,_data,{onSelectionChange})=>({destroy(){},reset(){},toggleLabels(){},highlight(id){highlights.push(id);onSelectionChange?.(id);return id;}}),mergePaperPDFs(){},setTimeout,clearTimeout,URL,crypto,console,innerWidth:width,innerHeight:900};
+ const context={...core,publisherKey,duplicatePaperGroups,mountMobileRail,publisherIcons:JSON.parse(fs.readFileSync(new URL('../src/publisher-icons.json',import.meta.url),'utf8')),normalizeDOI,bindDOIMatch,document,window,location:{hash:'#/library',pathname:'/paper-atlas/'},localStorage:storage,sessionStorage:storage,getLanguage:()=> 'zh',installI18n(){},createIcons(){},createAuthorDirectory:()=>({renderList(){},renderDetail(){}}),createChatUI:()=>({paint(){},reset(){},toggle(){},mount(){},updateModelLabels(){}}),createLibraryActions:()=>({uploadDialog(){},analyzePaper(){},batchAnalyze(){}}),configured:true,rememberSession(){},cloudConfig:{url:'https://example.supabase.co',key:'public'},db:{auth:{}},api:async()=>({}),updatePaper(){},deviceLibrary:()=>({readSnapshot:async()=>undefined,sync:async()=>({revision:'0',papers:[],authors:[],profile:{username:'Owner'}}),file:async()=>new Blob(['%PDF'],{type:'application/pdf'})}),createDeviceFilesPanel:()=>({mount(){},sync(){}}),installOfflineLibrary(){},libraryChanged(){},structuredClone,mountResponsivePDF:container=>{container.dataset.pdfMounted='yes';return()=>{};},openKeywordEditor,sortPapers,renderSummary,filterMarkup,bindFilters,filterPapers,collaborationGroups,cachedNetwork,cachedCollaborationGroups,passwordError,highlights,drawNetwork:(_svg,_data,{onSelectionChange})=>({destroy(){},reset(){},toggleLabels(){},highlight(id){highlights.push(id);onSelectionChange?.(id);return id;}}),mergePaperPDFs(){},setTimeout,clearTimeout,URL,crypto,console,innerWidth:width,innerHeight:900};
  const icons=fs.readFileSync(new URL('../src/main.js',import.meta.url),'utf8').match(/import \{ ([^\n]+) \} from 'lucide'/)[1].split(',').map(s=>s.trim());icons.forEach(n=>context[n]=null);
  context.loadNetworkPhotos=async()=>new Map();context.createReaderExchange=createReaderExchange;context.annotationStore=annotationStore;context.referencesMarkup=referencesMarkup;context.openReferencesEditor=openReferencesEditor;context.mountPaperSupplements=mountPaperSupplements;context.ensureStorageSpace=async()=>{};context.installHelpTooltips=()=>{};context.mountAdaptiveToolbars=()=>{};context.e=core.escapeHTML;context.createIcons=()=>{};context.history={state:null,pushState(state,_,hash){this.state=state;context.location.hash=hash;},replaceState(state,_,hash){this.state=state;if(hash)context.location.hash=hash;}};vm.createContext(context);vm.runInContext(strip('../src/reader-layout.js'),context);vm.runInContext(strip('../src/workspace-history.js'),context);vm.runInContext(strip('../src/appearance.js'),context);vm.runInContext(strip('../src/settings-view.js'),context);vm.runInContext(strip('../src/profile.js'),context);vm.runInContext(strip('../src/literature-search.js'),context);vm.runInContext(strip('../src/network-page.js').replace("const l=(zh,en)=>getLanguage()==='en'?en:zh;",''),context);context.l=(zh,en)=>zh;
- let source=strip('../src/main.js').replace(/^const libraryIntro=createLibraryIntro.*\r?\ninit\(\).*$/m,'');vm.runInContext(source+`\nthis.qa={state,render,renderLibrary,renderNetwork,renderReader,renderLiteratureSearch};`,context);context.qa.state.user={id:'owner',email:'owner@example.com'};context.qa.state.profile={username:'Owner'};context.qa.state.papers=structuredClone(papers);return {document,window,context,qa:context.qa};
+ let source=strip('../src/main.js').replace(/^const libraryIntro=createLibraryIntro.*\r?\ninit\(\).*$/m,'');vm.runInContext(source+`\nthis.qa={state,render,renderLibrary,renderNetwork,renderReader,renderLiteratureSearch,updateVipStatus};`,context);context.qa.state.user={id:'owner',email:'owner@example.com'};context.qa.state.profile={username:'Owner'};context.qa.state.papers=structuredClone(papers);return {document,window,context,qa:context.qa};
 }
 test('successful login opens the study before dismissing its loading animation', async () => {
  const {context,document,qa}=fixture();
@@ -287,4 +287,26 @@ test('traffic statistics open from personal settings with a return control', asy
  assert(f.document.querySelector('[data-settings-back]'));
  assert.equal(f.document.querySelectorAll('[data-traffic-usage] .traffic-usage-card').length,2);
  assert(f.document.querySelector('.sidebar [data-nav=profile].active'));
+});
+
+test('cloud settings and avatar descriptions show the account’s current model provider', async()=>{
+ const f=fixture();
+ f.context.location.hash='#/settings';
+ await f.qa.render();
+ const service=f.document.querySelector('[data-model-service]');
+ const code=f.document.querySelector('[data-model-settings]');
+ assert(code.parentElement.hidden);
+ assert.doesNotMatch(service.textContent,/DeepSeek|ChatGPT/);
+
+ f.qa.updateVipStatus(true);
+ assert.match(service.textContent,/ChatGPT/);
+ assert(!code.parentElement.hidden);
+ assert.match(code.textContent,/OPENAI_API_KEY=/);
+ assert.doesNotMatch(code.textContent,/deepseek/i);
+ assert.equal(f.document.querySelectorAll('[aria-description="VIP · ChatGPT"]').length,2);
+
+ f.qa.updateVipStatus(false);
+ assert.match(service.textContent,/DeepSeek/);
+ assert.match(code.textContent,/LLM_BASE_URL=https:\/\/api\.deepseek\.com/);
+ assert.equal(f.document.querySelectorAll('[data-vip-avatar]').length,0);
 });
