@@ -17,6 +17,10 @@ export async function selectModelProvider(service, userId, env, HTTPError) {
     return {key, name: env('OPENAI_MODEL') || 'gpt-5.4-mini', base: 'https://api.openai.com/v1', openAI: true};
   }
 
+  return deepSeekProvider(env, HTTPError);
+}
+
+export function deepSeekProvider(env, HTTPError) {
   const key = env('LLM_API_KEY') || env('DEEPSEEK_API_KEY');
   if (!key) throw new HTTPError(503, '尚未配置服务端 LLM_API_KEY（或 DEEPSEEK_API_KEY）');
   const base = env('LLM_BASE_URL') || 'https://api.deepseek.com';
@@ -37,3 +41,4 @@ export function modelRequestBody(provider, messages, {json = false, maxTokens = 
   if (json) body.response_format = {type: 'json_object'};
   return body;
 }
+
