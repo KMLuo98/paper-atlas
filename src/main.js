@@ -323,9 +323,14 @@ function syncModelSettings() {
   if(!settings)return;
   const t = settingsText;
   const name=currentModelName();
-  app.querySelector('[data-model-service]').textContent=name
-    ? t(`当前账号使用 ${name}。模型请求由服务端发出。`, `This account uses ${name}. Model requests run on the server.`)
-    : t('模型请求由服务端发出，支持 OpenAI 兼容的 Chat Completions API。', 'Model requests run on the server using an OpenAI-compatible Chat Completions API.');
+  const modelService=app.querySelector('[data-model-service]');
+  if(state.isVip){
+    modelService.textContent=t('当前账号优先使用 ChatGPT。模型请求由服务端发出。','This account uses ChatGPT first. Model requests run on the server.');
+  }else{
+    modelService.textContent=name
+      ? t(`当前账号使用 ${name}。模型请求由服务端发出。`,`This account uses ${name}. Model requests run on the server.`)
+      : t('模型请求由服务端发出，支持 OpenAI 兼容的 Chat Completions API。','Model requests run on the server using an OpenAI-compatible Chat Completions API.');
+  }
   const showSettings=Boolean(name)||!state.user;
   settings.parentElement.hidden=!showSettings;
   if(!showSettings){

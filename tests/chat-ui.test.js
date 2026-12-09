@@ -37,5 +37,16 @@ test('floating and full chat share persistent tasks and first-message file uploa
  ui.updateModelLabels();
  assert.match(full.querySelector('.chat-note').textContent,/DeepSeek/);
  assert.equal(full.querySelector('.chat-message.assistant strong').textContent,'DeepSeek');
+ const savedReply=tables.chat_messages.find(message=>message.role==='assistant');
+ savedReply.model_provider='deepseek';
+ modelName='ChatGPT';
+ ui.paint();
+ ui.updateModelLabels();
+ for(const chat of [full,root]){
+  assert.equal(chat.querySelector('.chat-message.assistant strong').textContent,'DeepSeek');
+  assert.equal(chat.querySelector('[data-chat-input]').getAttribute('placeholder'),'向 ChatGPT 提问…');
+ }
+ full.querySelector('[data-chat-export]').onclick();
+ assert.match(await exported.text(),/^## DeepSeek$/m);
  await document.querySelector('#full [data-chat-new]').onclick();assert.equal(tables.conversations.length,2);assert.equal(document.querySelector('#full').querySelectorAll('.chat-message').length,0);const first=[...document.querySelectorAll('#full [data-chat-task]')].find(b=>b.dataset.chatTask===calls[0].conversation_id);await first.onclick();assert.equal(document.querySelector('#full').querySelectorAll('.chat-message').length,2);assert(document.querySelector('#full [data-chat-camera]'));assert(document.querySelector('#full [data-chat-export]'));assert(document.querySelector('#full [data-chat-library]'));
 });

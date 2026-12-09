@@ -5,39 +5,71 @@ import vm from 'node:vm';
 import {stripTypeScriptTypes} from 'node:module';
 import {analysisPrompt,keywordPrompt,validateAnalysis} from '../supabase/functions/_shared/analysis.js';
 import {normalizeKeywordPairs,validKeywordHierarchy,keywordFields} from '../supabase/functions/_shared/paper-details.js';
-import {requestModelJSON} from '../supabase/functions/_shared/model-json.js';
+import {ModelJSONError,requestModelJSON} from '../supabase/functions/_shared/model-json.js';
 import {normalizePaperJournal} from '../supabase/functions/_shared/journals.js';
 import {arxivID} from '../supabase/functions/_shared/publication.js';
-import {modelRequestBody,selectModelProvider} from '../supabase/functions/_shared/vip.js';
+import {chatAction} from '../supabase/functions/_shared/chat.js';
+import {deepSeekProvider,modelRequestBody,selectModelProvider} from '../supabase/functions/_shared/vip.js';
 
 const id='12345678-1234-1234-1234-123456789012';
+const chat={action:'chat',conversation_id:id,request_id:'12345678-1234-1234-1234-123456789013',message:'Test'};
 const source=stripTypeScriptTypes(fs.readFileSync(new URL('../supabase/functions/library-api/index.ts',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,''),{mode:'transform'});
-function fixture({modelStatus = 200, rateLimited = false, vip=false, openAIKey='', vaultKey='', fullText='Unpublished manuscript on complex networks. '.repeat(1500)} = {}) {
-  let handler, attempts=0, saved, vaultReads=0;const inputs=[];
+function fixture({modelStatus=200, rateLimited=false, vip=false, openAIKey='', vaultKey='', vaultError=false, responses={}, fullText='Unpublished manuscript on complex networks. '.repeat(1500)}={}) {
+  let handler, saved, vaultReads=0;
+  const inputs=[], requests=[], messages=[], allowance=[];
   const row={id,title:'Manuscript',full_text:fullText};
+  function chatMessages() {
+    const filters=[];
+    let insertion;
+    return {
+      select(){return this;},
+      eq(key,value){filters.push([key,value]);return this;},
+      order(){return this;},
+      async maybeSingle(){return {data:messages.find(row=>filters.every(([key,value])=>row[key]===value))};},
+      async limit(n){return {data:messages.filter(row=>filters.every(([key,value])=>row[key]===value)).slice(-n).reverse()};},
+      async upsert(user){
+        if(!messages.some(row=>row.role==='user'&&row.request_id===user.request_id))messages.push({id:crypto.randomUUID(),...user});
+        return {};
+      },
+      insert(value){insertion=value;return this;},
+      async single(){const reply={id:crypto.randomUUID(),...insertion};messages.push(reply);return {data:reply};}
+    };
+  }
   const service={
     async rpc(name,args){
       if(name==='paper_atlas_vip_openai_key'){
         vaultReads++;
-        return {data:vaultKey};
+        return {data:vaultKey,error:vaultError?Error('vault unavailable'):null};
       }
-      return {data:!(rateLimited&&args.bucket_key?.startsWith('ai:'))};
+      if(name==='reserve_ai_question'){allowance.push(['reserve',args.request_uuid]);return {data:'reserved'};}
+      if(name==='finish_ai_question'){allowance.push(['finish',args.succeeded]);return {data:true};}
+      if(name==='consume_rate_limit'){
+        return {data:!(rateLimited&&args.bucket_key?.startsWith('ai:'))};
+      }
+      throw Error('Unexpected RPC '+name);
     },
     auth:{getUser:async token=>token==='test-token'?{data:{user:{id:'owner'}}}:{data:{user:null},error:Error('denied')}},
     from(table){
       if(table==='account_vip_memberships')return {select(){return this;},eq(key,value){assert.equal(key,'user_id');assert.equal(value,'owner');return this;},maybeSingle:async()=>({data:{enabled:vip}})};
+      if(table==='chat_messages')return chatMessages();
+      if(table==='conversations')return {
+        select(){return this;},eq(){return this;},or(){return this;},update(){return this;},
+        async maybeSingle(){return {data:{id,user_id:'owner',use_library:false,title:'Example'}};},
+        then(resolve,reject){return Promise.resolve({data:[{id}]}).then(resolve,reject);}
+      };
       assert.equal(table,'papers');return {select(){return this;},eq(key,value){if(key==='user_id')assert.equal(value,'owner');return this;},is(){return this;},maybeSingle:async()=>({data:row}),update(patch){saved=patch;return this;},single:async()=>({data:{...row,...saved}})};
     }
   };
   const pairs=[['domain','复杂网络'],['topic','同步'],['problem','结构重构'],['method','变分方法'],['method','数值模拟'],['phenomenon','稳定态'],['conclusion','稀疏恢复'],['conclusion','鲁棒性']].map(([kind,zh],n)=>({kind,zh,en:'term '+n,importance:100-n}));
   const settings={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fake-service-key',LLM_API_KEY:'fake-llm-key',OPENAI_API_KEY:openAIKey};
-  vm.runInNewContext(source,{Deno:{env:{get:key=>settings[key]},serve:fn=>{handler=fn;}},createClient:()=>service,system:analysisPrompt,keywordPrompt,validateAnalysis,normalizeKeywordPairs,validKeywordHierarchy,keywordFields,requestModelJSON,normalizePaperJournal,arxivID,selectModelProvider,modelRequestBody,literatureSearch:async payload=>({source:'Crossref',query:payload.query,results:[]}),chatAction:async({complete})=>({message:await complete([{role:'user',content:'Test'}])}),URL,Request,Response,AbortSignal,DOMException,TextEncoder,crypto,console,
+  vm.runInNewContext(source,{Deno:{env:{get:key=>settings[key]},serve:fn=>{handler=fn;}},createClient:()=>service,system:analysisPrompt,keywordPrompt,validateAnalysis,normalizeKeywordPairs,validKeywordHierarchy,keywordFields,ModelJSONError,requestModelJSON,normalizePaperJournal,arxivID,selectModelProvider,deepSeekProvider,modelRequestBody,literatureSearch:async payload=>({source:'Crossref',query:payload.query,results:[]}),chatAction,URL,Request,Response,AbortSignal,DOMException,TextEncoder,crypto,console,
     fetch:async(url,options)=>{
       if(url.endsWith('/models'))return Response.json({data:[{id:'deepseek-flash'}]});
       const body=JSON.parse(options.body);
       const isJSON=body.response_format?.type==='json_object';
       const budget=isJSON?16384:8192;
-      if(vip){
+      const provider=new URL(url).hostname==='api.openai.com'?'openai':'deepseek';
+      if(provider==='openai'){
         assert.equal(url,'https://api.openai.com/v1/chat/completions');
         assert.equal(options.headers.Authorization,'Bearer '+(openAIKey || vaultKey));
         assert.equal(body.model,'gpt-5.4-mini');
@@ -51,13 +83,20 @@ function fixture({modelStatus = 200, rateLimited = false, vip=false, openAIKey='
         assert.equal(body.temperature,isJSON?0:undefined);
         assert.equal(body.thinking.type,'disabled');
       }
-      attempts++;
-      if(modelStatus!==200)return new Response('{}',{status:modelStatus,headers:{'Retry-After':'17'}});
+      requests.push({provider,messages:body.messages});
+      const next=responses[provider]?.shift()??modelStatus;
+      if(next instanceof Error)throw next;
+      if(typeof next==='number'&&next!==200)return new Response('{}',{status:next,headers:{'Retry-After':'17'}});
+      if(next==='malformed')return new Response('Invalid response',{status:200});
+      if(next==='empty')return Response.json({choices:[{message:{content:' '}}]});
+      if(next==='refusal')return Response.json({choices:[{message:{refusal:'Request declined'}}]});
       if(!isJSON)return Response.json({choices:[{message:{content:'Test answer'}}]});
       inputs.push(JSON.parse(body.messages[1].content));
-      return Response.json({choices:[attempts===1?{finish_reason:'length',message:{content:'{"title":"paper","references":['}}:{finish_reason:'stop',message:{content:JSON.stringify({title:'Unpublished research',publication_status:'unpublished',authors:[{name:'Researcher'}],keyword_pairs:pairs,summary:'研究问题：重构网络。方法：变分方法。主要结论/现象：恢复稳定态网络。局限与待核验：未发表稿件。'})}}]});
+      const truncated=next==='truncated'||requests.length===1&&next===200;
+      if(truncated)return Response.json({choices:[{finish_reason:'length',message:{content:'{"title":"paper","references":['}}]});
+      return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({title:'Unpublished research',publication_status:'unpublished',authors:[{name:'Researcher'}],keyword_pairs:pairs,summary:'研究问题：重构网络。方法：变分方法。主要结论/现象：恢复稳定态网络。局限与待核验：未发表稿件。'})}}]});
     }});
-  return {request:(body,token='test-token')=>handler(new Request('https://project.supabase.co/functions/v1/library-api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})),inputs,get attempts(){return attempts;},get saved(){return saved;},get vaultReads(){return vaultReads;}};
+  return {request:(body,token='test-token')=>handler(new Request('https://project.supabase.co/functions/v1/library-api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})),inputs,requests,allowance,messages,get attempts(){return requests.length;},get saved(){return saved;},get vaultReads(){return vaultReads;}};
 }
 test('long papers send only the first two pages to the model',async()=>{
  const sample='[Page 1]\nOpening page.\n[Page 2]\nSecond page.'+'乙'.repeat(18000)+'\n';
@@ -96,17 +135,70 @@ test('VIP paper analysis uses GPT from Vault and reuses its credentials for JSON
 test('chat uses authenticated membership and cannot switch providers via the request body', async () => {
   for(const vip of [false,true]){
     const f=fixture({vip,openAIKey:'synthetic-environment-key'});
-    const response=await f.request({action:'chat',is_vip:!vip,provider:vip?'deepseek':'openai'});
-    assert.deepEqual(await response.json(),{message:'Test answer'});
+    const response=await f.request({...chat,is_vip:!vip,provider:vip?'deepseek':'openai'});
+    assert.equal(response.status,200);
+    const {message}=await response.json();
+    assert.equal(message.content,'Test answer');
+    assert.equal(message.model_provider,vip?'openai':'deepseek');
+    assert.equal(f.requests[0].provider,message.model_provider);
     assert.equal(f.attempts,1);
     assert.equal(f.vaultReads,0);
   }
 });
 
-test('missing VIP credentials returns a configuration error without contacting another provider', async () => {
-  const f=fixture({vip:true});
-  const response=await f.request({action:'chat'});
-  assert.equal(response.status,503);
-  assert.match((await response.json()).error,/VIP.*GPT/);
-  assert.equal(f.attempts,0);
+test('Paper Atlas uses DeepSeek when its VIP configuration is missing or unavailable',async()=>{
+  for(const vaultError of [false,true]){
+    const f=fixture({vip:true,vaultError});
+    const response=await f.request(chat);
+    assert.equal(response.status,200);
+    assert.equal(f.vaultReads,1);
+    assert.equal((await response.json()).message.model_provider,'deepseek');
+    assert.deepEqual(f.requests.map(call=>call.provider),['deepseek']);
+  }
+});
+
+test('VIP request failures reuse the same question on DeepSeek and settle one saved reply',async()=>{
+  const failures=[401,429,502, new TypeError('network failed'),new DOMException('request timed out','TimeoutError'),'malformed','empty'];
+  for(const failure of failures){
+    const f=fixture({vip:true,openAIKey:'synthetic-openai-key',responses:{openai:[failure]}});
+    const r=await f.request(chat);
+    assert.equal(r.status,200);
+    const reply=(await r.json()).message;
+    assert.equal(reply.model_provider,'deepseek');
+    assert.deepEqual(f.requests.map(call=>call.provider),['openai','deepseek']);
+    assert.deepEqual(f.requests[0].messages,f.requests[1].messages);
+    assert.deepEqual(f.allowance,[['reserve',chat.request_id],['finish',true]]);
+    assert.equal(f.messages.filter(message=>message.role==='assistant').length,1);
+    assert.equal((await (await f.request(chat)).json()).message.id,reply.id);
+    assert.equal(f.attempts,2);
+  }
+});
+
+test('new requests try ChatGPT again and valid refusals remain ChatGPT replies',async()=>{
+  const f=fixture({vip:true,openAIKey:'synthetic-openai-key',responses:{openai:[503,'refusal']}});
+  assert.equal((await (await f.request(chat)).json()).message.model_provider,'deepseek');
+  const response=await f.request({...chat,request_id:'12345678-1234-1234-1234-123456789014'});
+  assert.equal(response.status,200);
+  const {message}=await response.json();
+  assert.equal(message.content,'Request declined');
+  assert.equal(message.model_provider,'openai');
+  assert.deepEqual(f.requests.map(call=>call.provider),['openai','deepseek','openai']);
+});
+
+test('paper analysis switches to DeepSeek if ChatGPT cannot return usable structured analysis',async()=>{
+  const f=fixture({vip:true,openAIKey:'synthetic-openai-key',responses:{openai:['truncated','truncated']}});
+  const r=await f.request({action:'analyze',paper_id:id});
+  assert.equal(r.status,200);
+  assert.equal(f.saved.status,'ready');
+  assert.deepEqual(f.requests.map(call=>call.provider),['openai','openai','deepseek']);
+});
+
+test('a failed backup preserves its cooldown and refunds the reserved question',async()=>{
+  const f=fixture({vip:true,openAIKey:'synthetic-openai-key',responses:{openai:[503],deepseek:[429]}});
+  const r=await f.request(chat);
+  assert.equal(r.status,429);
+  assert.equal(r.headers.get('Retry-After'),'17');
+  assert.deepEqual(f.requests.map(call=>call.provider),['openai','deepseek']);
+  assert.deepEqual(f.allowance,[['reserve',chat.request_id],['finish',false]]);
+  assert(!f.messages.some(message=>message.role==='assistant'));
 });

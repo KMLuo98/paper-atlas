@@ -15,10 +15,10 @@ import {relationshipPrompt,validateRelationship} from '../_shared/relationship.j
 import {normalizeORCID,sameAuthor} from '../_shared/author-identity.js';
 import {normalizePaperJournal} from '../_shared/journals.js';
 import {adminAction} from '../_shared/admin.js';
-import {modelRequestBody,selectModelProvider} from '../_shared/vip.js';
+import {deepSeekProvider,modelRequestBody,selectModelProvider} from '../_shared/vip.js';
 import {analysisPrompt as system, keywordPrompt, validateAnalysis} from '../_shared/analysis.js';
 import {normalizeKeywordPairs, validKeywordHierarchy, keywordFields} from '../_shared/paper-details.js';
-import {requestModelJSON} from '../_shared/model-json.js';
+import {ModelJSONError,requestModelJSON} from '../_shared/model-json.js';
 import {removeUserFiles} from '../_shared/account.js';
 import { createClient } from 'npm:@supabase/supabase-js@2.117.3';
 import { citationNetwork, exportCitations, filename, normalize, searchPapers } from '../_shared/core.js';
@@ -41,45 +41,91 @@ async function probeModel(){
 }
 async function limit(bucket:string,max:number,seconds=60){const {data,error}=await service.rpc('consume_rate_limit',{bucket_key:bucket,maximum:max,window_seconds:seconds});if(error)throw new HTTPError(503,'限流服务暂不可用');if(!data)throw new HTTPError(429,'请求过于频繁，队列将等待后继续',seconds+1);}
 function requestModels(userId:string) {
-  let providerPromise:ReturnType<typeof selectModelProvider>|undefined;
-  async function complete(messages:unknown[], json=false, maxTokens=8192) {
-    const provider=await (providerPromise??=selectModelProvider(service,userId,env,HTTPError));
-    const response=await fetch(provider.base.replace(/\/$/,'')+'/chat/completions',{
-      method:'POST',
-      headers:{Authorization:`Bearer ${provider.key}`,'Content-Type':'application/json'},
-      body:JSON.stringify(modelRequestBody(provider,messages,{json,maxTokens})),
-      redirect:'error',
-      signal:AbortSignal.timeout(100000)
-    });
-    if(response.status===429){
-      const seconds=Math.max(1,Math.min(180,Number(response.headers.get('Retry-After'))||61));
-      await response.body?.cancel();
-      throw new HTTPError(429,'模型服务繁忙，队列将等待后继续',seconds);
+  type Provider=Awaited<ReturnType<typeof selectModelProvider>>;
+  let preferred:Promise<Provider>|undefined, fallback:Provider|undefined;
+  // Reserve time for DeepSeek before the Edge Function reaches its request deadline.
+  const deadline=Date.now()+135_000;
+  const chatGPTDeadline=deadline-60_000;
+
+  async function withProvider<T>(operation:(provider:Provider)=>Promise<T>) {
+    const primary=await (preferred??=selectModelProvider(service,userId,env,HTTPError,{fallbackToDeepSeek:true}));
+    const provider=fallback??primary;
+    try {
+      return await operation(provider);
+    } catch(error) {
+      const status=error instanceof HTTPError?error.status:502;
+      if(!provider.openAI||status===422)throw error;
+      if(!fallback){
+        try { fallback=deepSeekProvider(env,HTTPError); }
+        catch { throw error; }
+        console.warn('paper_atlas_openai_fallback',{status});
+      }
+      return operation(fallback);
     }
-    if(!response.ok){
-      await response.body?.cancel();
-      const label=provider.openAI?'VIP GPT':'模型服务';
-      throw new HTTPError(502,`${label}请求失败（${response.status}），请检查密钥、余额与模型名称`);
-    }
-    return response.json();
   }
+
+  async function complete(provider:Provider,messages:unknown[],json=false,maxTokens=8192) {
+    const remaining=(provider.openAI?chatGPTDeadline:deadline)-Date.now();
+    if(remaining<=0)throw new HTTPError(504,'模型请求超时，请稍后重试');
+    try {
+      const response=await fetch(provider.base.replace(/\/$/,'')+'/chat/completions',{
+        method:'POST',
+        headers:{Authorization:`Bearer ${provider.key}`,'Content-Type':'application/json'},
+        body:JSON.stringify(modelRequestBody(provider,messages,{json,maxTokens})),
+        redirect:'error',
+        signal:AbortSignal.timeout(Math.min(100_000,remaining))
+      });
+      if(response.status===429){
+        const seconds=Math.max(1,Math.min(180,Number(response.headers.get('Retry-After'))||61));
+        await response.body?.cancel();
+        throw new HTTPError(429,'模型服务繁忙，队列将等待后继续',seconds);
+      }
+      if(!response.ok){
+        await response.body?.cancel();
+        const label=provider.openAI?'ChatGPT':'DeepSeek';
+        throw new HTTPError(502,`${label} 请求失败（${response.status}），请检查服务配置或稍后重试`);
+      }
+      const result=await response.json();
+      const choice=result?.choices?.[0];
+      if(choice?.finish_reason==='content_filter'||(json&&choice?.message?.refusal)){
+        throw new HTTPError(422,'模型无法处理当前请求');
+      }
+      return result;
+    } catch(error) {
+      if(error instanceof HTTPError)throw error;
+      if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name)){
+        throw new HTTPError(504,'模型请求超时，请稍后重试');
+      }
+      throw new HTTPError(502,'模型服务未返回有效响应，请稍后重试');
+    }
+  }
+
+  function answerText(result:any) {
+    const message=result?.choices?.[0]?.message;
+    const content=message?.content||message?.refusal;
+    if(typeof content!=='string'||!content.trim())throw new HTTPError(502,'模型没有返回可用结果');
+    return content;
+  }
+
   return {
     async model(system:string,input:unknown,json=false,maxTokens=8192){
-      const request=(prompt:string)=>complete([{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}],json,maxTokens);
-      if(json){
-        try{return await requestModelJSON(request,system,{onInvalid:details=>console.warn('model_json_invalid',JSON.stringify(details))});}
-        catch(error){
+      return withProvider(async provider=>{
+        const request=(prompt:string)=>complete(provider,[{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}],json,maxTokens);
+        if(!json)return answerText(await request(system));
+        try {
+          return await requestModelJSON(request,system,{onInvalid:details=>console.warn('model_json_invalid',JSON.stringify(details))});
+        } catch(error) {
           if(error instanceof HTTPError)throw error;
-          if(error instanceof Error&&error.name==='AbortError')throw error;
-          throw new HTTPError(502,error instanceof Error?error.message:'模型返回的 JSON 无效，请重试');
+          const message=error instanceof ModelJSONError?error.message:'模型返回的分析格式无效，请重试';
+          throw new HTTPError(502,message);
         }
-      }
-      const result=await request(system),content=result.choices?.[0]?.message?.content;
-      if(!content)throw new HTTPError(502,'模型没有返回可用结果');
-      return content;
+      });
     },
     async completeChat(messages:unknown[]){
-      return (await complete(messages)).choices?.[0]?.message?.content;
+      return withProvider(async provider=>({
+        content:answerText(await complete(provider,messages)),
+        model_provider:provider.openAI?'openai':'deepseek'
+      }));
     }
   };
 }
