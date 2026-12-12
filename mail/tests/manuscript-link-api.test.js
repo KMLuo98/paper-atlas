@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {stripTypeScriptTypes} from 'node:module';
 import {parseHTML} from 'linkedom';
 import * as core from '../../supabase/functions/manuscripts-api/core.js';
+import {conditionalAcademic} from '../../supabase/functions/mail-api/response-cache.js';
 
 const source=stripTypeScriptTypes(fs.readFileSync(new URL('../../supabase/functions/manuscripts-api/index.ts',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,''),{mode:'transform'});
 function fixture(mails=[],publisherMetadata=null){
@@ -14,6 +15,7 @@ function fixture(mails=[],publisherMetadata=null){
   constructor(table){this.table=table;this.filters=[];this.operation='select';this.maximum=Infinity;queries.push(this);}
   select(){return this;}eq(key,value){this.filters.push([key,value]);return this;}
   order(){return this;}limit(n){this.maximum=n;return this;}
+  in(key,values){this.filters.push([key,values]);return this;}
   ilike(field,pattern){this.like=[field,pattern.slice(1,-1).replace(/\\([_%\\])/g,'$1').toLowerCase()];return this;}
   upsert(){this.operation='upsert';return this;}
   update(patch){this.operation='update';this.patch=patch;return this;}
@@ -27,15 +29,36 @@ function fixture(mails=[],publisherMetadata=null){
     return {data:single?structuredClone(workspace):[structuredClone(workspace)]};
    }
    assert.equal(this.table,'mail_messages');
-   const rows=mails.filter(row=>this.filters.every(([key,value])=>row[key]===value)&&(!this.like||String(row[this.like[0]]||'').toLowerCase().includes(this.like[1]))).slice(0,this.maximum);
+   const rows=mails.filter(row=>this.filters.every(([key,value])=>Array.isArray(value)?value.includes(row[key]):row[key]===value)&&(!this.like||String(row[this.like[0]]||'').toLowerCase().includes(this.like[1]))).slice(0,this.maximum);
    return {data:structuredClone(single?rows[0]:rows)};
   }
   single(){return this.result(true);}then(resolve,reject){return this.result().then(resolve,reject);}
  }
  const service={from:table=>new Query(table),rpc:async()=>({data:true}),auth:{getUser:async token=>token==='valid'?{data:{user:{id:'owner'}}}:{data:{user:null},error:Error('denied')}}};
- vm.runInNewContext(source,{...core,replicaPolicy:async()=>({read_only:false,error:""}),recordResponse(){},parseHTML,createClient:()=>service,Deno:{env:{get:name=>name==='SUPABASE_URL'?'https://project.supabase.co':''},serve:fn=>handler=fn},Request,Response,URL,AbortSignal,TextEncoder,crypto,structuredClone,console,fetchStatusPage:async item=>{publisherReads.push(structuredClone(item));return publisherMetadata||{events:[]};},fetch:async()=>{throw Error('No external query is needed');}});
+ vm.runInNewContext(source,{...core,conditionalAcademic,replicaPolicy:async()=>({read_only:false,error:""}),recordResponse(){},parseHTML,createClient:()=>service,Deno:{env:{get:name=>name==='SUPABASE_URL'?'https://project.supabase.co':''},serve:fn=>handler=fn},Request,Response,URL,AbortSignal,TextEncoder,crypto,structuredClone,console,fetchStatusPage:async item=>{publisherReads.push(structuredClone(item));return publisherMetadata||{events:[]};},fetch:async()=>{throw Error('No external query is needed');}});
  return {workspace,queries,publisherReads,request:(body,token='valid')=>handler(new Request('https://project.supabase.co/functions/v1/manuscripts-api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}))};
 }
+
+test('refresh accepts an HTML-only IEEE receipt without an html root, ignores drafts, and saves pending edits',async()=>{
+ const journal='IEEE Transactions on Circuits and Systems I: Regular Papers';
+ const base={user_id:'owner',folder:'inbox',direction:'received',from_name:journal,from_email:'no-reply@researchexchange.com',preview:'/* RESET STYLES */',received_at:'2026-10-01T11:00:00Z',created_at:'2026-10-01T12:00:00Z'};
+ const f=fixture([
+  {...base,id:'draft',subject:'Submission started for '+journal,html_body:'<body>Manuscripts in DRAFT state are not submitted.</body>'},
+  {...base,id:'confirmed',subject:'Manuscript submitted to '+journal,html_body:'<!doctype html><head><style>body{margin:0}</style></head><body><p>Dear Example,</p><p>Your manuscript entitled "A mock circuit paper" has been successfully submitted online through the IEEE Publishing Portal.</p><p>We will follow up with your Manuscript ID and any other details.</p></body>'},
+  {...base,id:'elsewhere',user_id:'other',subject:'Manuscript submitted to '+journal,html_body:'<body>Your manuscript entitled "Unrelated paper" has been submitted.</body>'}
+ ]);
+ const scan=await (await f.request({action:'refresh',start:true})).json();
+ assert.equal(scan.error_notice,'',scan.error);assert.equal(scan.manuscripts.length,1);
+ const [item]=scan.manuscripts;
+ assert.equal(item.number,'');assert.equal(item.title,'A mock circuit paper');assert.equal(item.publisher,'IEEE');
+ assert.equal(item.status,'submitted');assert.equal(item.events[0].message_ref,'confirmed');
+ const saved=await f.request({action:'save',id:item.id,publisher:item.publisher,title:item.title,journal,number:'',authors:'Manual Author',status:item.status,tracking_mode:'auto'});
+ assert.equal(saved.status,200);
+ const data=await saved.json();
+ core.applyObservation(data,{publisher:'IEEE',journal:'TCAS-I',number:'TCAS-I-12345-2026',title:item.title,authors:'A. Author',date:'2026-10-02',source:'email',source_id:'notice',status:'submitted'});
+ assert.equal(data.manuscripts.length,1);assert.equal(data.manuscripts[0].authors,'Manual Author');assert.equal(data.manuscripts[0].number,'TCAS-I-12345-2026');
+ assert.equal((await f.request({action:'save',publisher:'APS',title:item.title,journal:'Physical Review E',number:''})).status,400);
+});
 
 test('automatic status-link lookup reads only the current user mail and does not modify the workspace',async()=>{
  const number='PHYSD-D-26-01234',url='https://track.authorhub.elsevier.com/?uuid=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';

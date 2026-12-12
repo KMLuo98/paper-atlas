@@ -1,9 +1,11 @@
 import {publisherLogos} from './publisher-logos.js';
+import {ieee as ieeeLogo} from '../../src/publisher-icons.json';
+import {ieeeShort} from '../../supabase/functions/manuscripts-api/ieee.js';
 import {esc,fmtDate,fuzzy} from './core.js';
 import {getMailLanguage} from './mail-language.js';
 import {feedbackHTML} from './submission-feedback.js';
 import {submissionDate} from './submission-date.js';
-import {STATUSES,submissionRound,acceptedBefore,reviewHistory,progressUpdatedAt,SUBMISSION_PHASES,submissionPhase,automaticTrackingLink} from '../../supabase/functions/manuscripts-api/core.js';
+import {STATUSES,submissionRound,submissionStages,acceptedBefore,reviewHistory,progressUpdatedAt,SUBMISSION_PHASES,submissionPhase,automaticTrackingLink,publisherForJournal} from '../../supabase/functions/manuscripts-api/core.js';
 import './manuscripts.css';
 
 let context,owner='',loaded=false,loading,selectionMode='',selectionBusy=false,updateStartedAt=0;
@@ -14,6 +16,7 @@ const wideSubmissionLayout=matchMedia('(min-width:1101px)');
 wideSubmissionLayout.addEventListener('change',()=>repaint());
 const labels={active:'投稿信息',archived:'已归档稿件',trash:'稿件垃圾箱'};
 const providerLogos={
+ IEEE:[ieeeLogo,'IEEE'],
  Elsevier:[publisherLogos.Elsevier,'E'],
  APS:[publisherLogos.APS,'APS'],
  'AIP Publishing':[publisherLogos['AIP Publishing'],'AIP'],
@@ -51,6 +54,8 @@ const selectionAction=(mode,label,glyph)=>action('select-'+mode,label,glyph,'ari
 
 const roundLabel=item=>getMailLanguage()==='en'?'Round '+submissionRound(item):'第 '+submissionRound(item)+' 轮';
 const statusRound=item=>'<span class="submission-state-pair">'+status(item)+'<span class="submission-round" data-user-content data-round-label>'+roundLabel(item)+'</span></span>';
+const manuscriptNumber=item=>esc(item.number||(item.publisher==='IEEE'?linkText('等待稿件号','ID pending'):''));
+const authorLine=item=>esc(item.authors||(item.publisher==='IEEE'?linkText('邮件未列出作者','Authors not listed in email'):'作者待补充'));
 function dateOnly(value){
  const d=new Date(value);if(!value||!Number.isFinite(+d))return '—';
  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Asia/Shanghai'}).formatToParts(d).map(part=>[part.type,part.value]));
@@ -61,7 +66,7 @@ function listItem(item){
  const submitted=variant=>'<small class="submission-submitted submission-submitted-'+variant+'"><span>'+(getMailLanguage()==='en'?'Submission date':'投稿日期')+'</span><time data-user-content'+(submittedAt?' datetime="'+esc(submittedAt)+'"':'')+'>'+dateOnly(submittedAt)+'</time></small>';
  return '<article class="submission-card '+(checkedManuscripts.has(item.id)?'is-selected':'')+'" data-ms="detail" data-id="'+item.id+'" role="button" tabindex="0" '+(selectionMode?'aria-pressed="'+checkedManuscripts.has(item.id)+'" aria-disabled="'+selectionBusy+'"':'')+'>'+
  (selectionMode?'<input class="submission-select" type="checkbox" data-ms-select="'+item.id+'" '+(checkedManuscripts.has(item.id)?'checked':'')+' '+(selectionBusy?'disabled':'')+' aria-label="选择 '+esc(item.title)+'">':'')+badge(item)+
- '<div class="submission-identity" data-user-content><span class="submission-journal">'+esc(item.journal||'未注明期刊')+'</span><h2>'+esc(item.title||'标题待补充')+'</h2><p>'+esc(item.authors||'作者待补充')+'</p><div class="submission-idline"><code>'+esc(item.number)+'</code>'+submitted('list')+'</div></div>'+
+ '<div class="submission-identity" data-user-content><span class="submission-journal">'+esc(item.journal||'未注明期刊')+'</span><h2>'+esc(item.title||'标题待补充')+'</h2><p>'+authorLine(item)+'</p><div class="submission-idline"><code>'+manuscriptNumber(item)+'</code>'+submitted('list')+'</div></div>'+
  '<div class="submission-state">'+statusRound(item)+(item.tracking_url?'<a href="'+esc(item.tracking_url)+'" target="_blank" rel="noopener noreferrer" class="text-btn">状态链接 '+icon('arrow-up-right',14)+'</a>':'')+'<div class="submission-dates"><small class="submission-last-update"><span>状态更新</span><time data-user-content datetime="'+esc(updatedAt)+'">'+dateOnly(updatedAt)+'</time></small>'+submitted('card')+'</div></div></article>';
 }
 function filtersHTML(){
@@ -71,6 +76,7 @@ function filtersHTML(){
 }
 const journalTerms={'Physical':'Phys.','Review':'Rev.','Letters':'Lett.','Research':'Res.','Journal':'J.','International':'Int.','Education':'Educ.','Science':'Sci.','Physics':'Phys.','Communications':'Commun.','Chinese':'Chin.','Nonlinear':'Nonlinear'};
 export function journalShort(name){
+ const ieee=ieeeShort(name);if(ieee)return ieee;
  if(/^Chaos:/i.test(name)||name==='Chaos')return 'Chaos';
  if(/^Chaos,? Solitons/i.test(name))return 'Chaos Solitons Fractals';
  if(/^Physica [A-E]:/i.test(name))return name.split(':')[0];
@@ -101,6 +107,14 @@ function timelineHTML(events){
 function publisherHTML(item){
  const history=item.publisher_history;
  let html='<section class="publisher-records"><h2>出版社信息</h2>';
+ if(item.publisher==='IEEE'){
+  html+='<p class="muted">'+linkText('进度根据 IEEE 和 ScholarOne 的邮件更新。登录作者后台可查看实时状态。','Progress comes from IEEE and ScholarOne emails. Sign in to the author portal for live status.')+'</p>';
+  if(!item.number)html+='<p class="submission-notice">'+linkText('收到含稿件号的通知后，将按期刊和标题自动匹配。','The manuscript ID will be matched by journal and title when the notice arrives.')+'</p>';
+  const stages=submissionStages(item).filter(e=>e.source==='email'&&e.status!=='unknown')
+   .filter((e,i,all)=>!i||e.status!==all[i-1].status||e.round!==all[i-1].round);
+  if(stages.length)html+='<ol class="submission-timeline">'+stages.reverse().map(e=>'<li><time>'+dateOnly(e.date)+'</time><div>'+statusRound({status:e.status,round:e.round})+'</div></li>').join('')+'</ol>';
+  return html+'</section>';
+ }
  if(item.last_checked_at)html+='<p class="muted">上次状态查询 '+fmtDate(item.last_checked_at,true)+'</p>';
  if(item.lookup_notice)html+='<p class="submission-notice">'+esc(item.lookup_notice)+'</p>';
  if(item.publisher==='Elsevier'){
@@ -116,7 +130,7 @@ function publisherHTML(item){
  return html+'</section>';
 }
 function detailHTML(item){
- return '<div class="submission-detail"><div class="submission-detail-heading">'+badge(item)+'<div data-user-content><p>'+esc(item.publisher)+' · '+esc(item.journal)+'</p><h1>'+esc(item.title||'标题待补充')+'</h1><p>'+esc(item.authors||'作者待补充')+'</p><div class="submission-idline"><code>'+esc(item.number)+'</code></div>'+
+ return '<div class="submission-detail"><div class="submission-detail-heading">'+badge(item)+'<div data-user-content><p>'+esc(item.publisher)+' · '+esc(item.journal)+'</p><h1>'+esc(item.title||'标题待补充')+'</h1><p>'+authorLine(item)+'</p><div class="submission-idline"><code>'+manuscriptNumber(item)+'</code></div>'+
  ((item.number_history||[]).length>1?'<p class="submission-old-numbers">'+esc(item.number_history.filter(number=>number!==item.number).join(' · '))+'</p>':'')+'</div></div><div class="submission-detail-actions">'+statusRound(item)+
  (item.tracking_url?'<a class="secondary" href="'+esc(item.tracking_url)+'" target="_blank" rel="noopener noreferrer">状态链接 '+icon('arrow-up-right',16)+'</a>':'')+
  (!item.deleted_at&&!item.archived_at?action('edit','编辑稿件','pencil','data-id="'+item.id+'"')+action('archive','归档','archive','data-id="'+item.id+'"')+action('trash','删除','trash-2','data-id="'+item.id+'"'):action('restore','恢复追踪','undo-2','data-id="'+item.id+'"')+(item.deleted_at?action('purge','永久删除','trash-2','data-id="'+item.id+'"'):''))+'</div>'+
@@ -130,7 +144,7 @@ export function manuscriptsHTML(){
  const item=state.manuscripts.find(item=>item.id===selected);
  const items=state.manuscripts.filter(item=>scope==='trash'?item.deleted_at:scope==='archived'?item.archived_at&&!item.deleted_at:!item.archived_at&&!item.deleted_at)
   .filter(item=>(!statusFilters.size||statusFilters.has(submissionPhase(item.status)))&&(!journalFilters.size||journalFilters.has(item.journal||'未注明期刊')))
-  .filter(item=>!query||fuzzy([item.publisher,item.journal,item.title,item.authors,item.number,STATUSES[item.status]].join(' '),query))
+  .filter(item=>!query||fuzzy([item.publisher,item.journal,ieeeShort(item.journal),item.title,item.authors,item.number,...(item.number_history||[]),STATUSES[item.status]].join(' '),query))
   .sort((a,b)=>(Date.parse(progressUpdatedAt(b))||0)-(Date.parse(progressUpdatedAt(a))||0)||(Date.parse(b.created_at)||0)-(Date.parse(a.created_at)||0));
  return '<section class="page manuscripts-page">'+(item?'<div class="reader-toolbar">'+action('back','返回稿件','arrow-left')+'</div>':'')+
  '<header class="page-head"><div><h1>'+labels[scope]+'</h1>'+(state.last_updated_at?'<p>上次更新 '+fmtDate(state.last_updated_at,true)+'</p>':'')+'</div><div class="head-actions">'+
@@ -151,9 +165,13 @@ function input(name,label,value='',required=false){
 }
 let trackingTimer,trackingRequest=0;
 const linkText=(zh,en)=>getMailLanguage()==='en'?en:zh;
-function trackingFields(form){return Object.fromEntries(['publisher','journal','number','lookup_author'].map(name=>[name,form.elements[name].value]));}
+function trackingFields(form){return Object.fromEntries(['publisher','journal','title','number','lookup_author'].map(name=>[name,form.elements[name].value]));}
 function previewTracking(form){
  clearTimeout(trackingTimer);const ticket=++trackingRequest;
+ const ieee=publisherForJournal(form.elements.journal.value,form.elements.publisher.value)==='IEEE';
+ const number=form.elements.number;
+ number.required=!ieee||Boolean(number.defaultValue);
+ number.placeholder=number.required?'':linkText('等待稿件号时可留空','Optional while awaiting ID');
  if(form.elements.tracking_mode.value!=='auto')return;
  const field=form.elements.tracking_url,values=trackingFields(form);
  field.readOnly=true;field.value=automaticTrackingLink(values,state.manuscripts);
@@ -176,14 +194,14 @@ function previewTracking(form){
 function edit(item={}){
  const manual=item.tracking_mode==='manual'||(!item.tracking_mode&&item.manual_fields?.includes('tracking_url')&&item.tracking_url);
  context.modal(item.id?'编辑稿件':'添加稿件','<form id="submission-form" data-id="'+(item.id||'')+'"><div class="form-grid">'+
- '<label>出版社<input name="publisher" list="submission-publishers" value="'+esc(item.publisher||'')+'" autocomplete="off"><datalist id="submission-publishers">'+['Elsevier','APS','AIP Publishing','Springer Nature','Wiley','Taylor & Francis','Sage'].map(name=>'<option value="'+name+'">').join('')+'</datalist></label>'+
+ '<label>出版社<input name="publisher" list="submission-publishers" value="'+esc(item.publisher||'')+'" autocomplete="off"><datalist id="submission-publishers">'+['Elsevier','APS','AIP Publishing','IEEE','Springer Nature','Wiley','Taylor & Francis','Sage'].map(name=>'<option value="'+name+'">').join('')+'</datalist></label>'+
  input('journal','投稿期刊',item.journal,true)+input('number','稿件号',item.number,true)+
  '<label>稿件状态<select name="status">'+Object.entries(STATUSES).map(([value,label])=>'<option value="'+value+'" '+(value===(item.status||'submitted')?'selected':'')+'>'+label+'</option>').join('')+'</select></label></div>'+
  input('title','标题',item.title,true)+input('authors','作者',item.authors)+input('lookup_author','APS 查询作者姓氏（前三位之一）',item.lookup_author)+
  '<div class="submission-link-editor"><label for="submission-tracking-url">状态链接</label><div class="submission-link-controls"><select name="tracking_mode" aria-label="状态链接方式"><option value="auto" '+(!manual?'selected':'')+'>自动匹配链接</option><option value="manual" '+(manual?'selected':'')+'>手动输入</option></select><input id="submission-tracking-url" name="tracking_url" type="url" aria-label="状态链接" value="'+esc(item.tracking_url||'')+'" '+(!manual?'readonly':'')+'></div></div>'+
  '<p class="form-error" role="alert"></p><div class="modal-footer"><button type="submit" class="primary">'+icon('save',16)+' 保存稿件</button></div></form>',true);
  const form=document.querySelector('#submission-form');form.dataset.manualLink=manual?item.tracking_url||'':'';
- if(!manual)previewTracking(form);
+ previewTracking(form);
 }
 
 function statsEditorRow(row={}){
@@ -282,7 +300,7 @@ document.addEventListener('input',event=>{
  if(event.target.matches?.('#submission-form input')){
   const form=event.target.form;
   if(event.target.name==='tracking_url'&&form.elements.tracking_mode.value==='manual')form.dataset.manualLink=event.target.value;
-  else if(['publisher','journal','number','lookup_author'].includes(event.target.name))previewTracking(form);
+  else if(['publisher','journal','number','lookup_author','title'].includes(event.target.name))previewTracking(form);
  }
  if(event.target.id!=='submission-search')return;
  query=event.target.value;

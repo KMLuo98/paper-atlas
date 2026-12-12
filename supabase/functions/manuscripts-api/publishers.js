@@ -65,6 +65,9 @@ export function parsePublisherHistory(html,parseHTML){
  return {tables,events,status_text,login:Boolean(document.querySelector('input[type=password]'))||/login required|sign in to (?:view|access)/i.test(document.body?.textContent||'')};
 }
 export async function fetchStatusPage(item,parseHTML) {
+ // IEEE and ScholarOne require the author's session. Never request emailed links
+ // from the server or mistake a sign-in page for a new review event.
+ if(item.publisher==='IEEE')return {events:[],notice:''};
  let url=item.publisher==='APS'?apsURL(item.number,item.lookup_author):safeStatusURL(item.tracking_url);
  if(!url)return {events:[],notice:item.publisher==='APS'?'APS 正式稿件号或查询作者姓氏尚未齐全':item.tracking_url?'该出版社暂不支持直接读取，请通过状态链接查看':'尚无可用的状态链接'};
  if(new URL(url).hostname==='track.authorhub.elsevier.com')return fetchElsevierStatus(url);

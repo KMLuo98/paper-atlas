@@ -1,3 +1,6 @@
+import {IEEE_DASHBOARD,ieeeCandidate,ieeeExtract,ieeeJournal,ieeeLink,ieeeRevision,isIEEEMail} from './ieee.js';
+export {isIEEEMail} from './ieee.js';
+
 export const STATUSES = {
   submitted:'Submitted', with_editor:'With editor', with_author:'With author(s)', under_review:'Under review', decision_sent:'Decision sent',
   reviews_completed:'Reviews completed', decision_pending:'Decision pending',
@@ -11,6 +14,7 @@ export const acceptedBefore=item=>POST_ACCEPTED.has(item.status)||(item.events||
 export const text = (value,max=1000) => String(value??'').trim().slice(0,max);
 export function publisherOf(value) {
   const s=String(value||'');
+  if (/^IEEE\b|@(?:[\w-]+\.)*ieee\.org\b|institute of electrical and electronics engineers/i.test(s)) return 'IEEE';
   if (/aip(?:\.org| publishing)|peerx-press|ejpress|^aip$/i.test(s)) return 'AIP Publishing';
   if (/elsevier|editorialmanager|sciencedirect/i.test(s)) return 'Elsevier';
   if (/(?:^|[^a-z])aps(?:\.org|[^a-z]|$)|american physical society|physical review/i.test(s)) return 'APS';
@@ -57,22 +61,33 @@ export function cleanManuscriptNumber(value) {
 }
 export function canonicalNumber(number,publisher) {
   let result=cleanManuscriptNumber(number).toUpperCase();
+  if(publisher==='IEEE')return ieeeRevision(result)?result.replace(/[.\-_]?R\d+$/,''):result;
   if(publisher==='Elsevier'||publisher==='AIP Publishing') result=result.replace(/(?:[.\-_]?R\d*)$/i,'');
   else if(publisher!=='APS')result=result.replace(/(?:[.\-_]?R\d+)$/i,'');
   return result;
 }
 export function manuscriptKey(item) {
   const journal=canonicalJournal(item.journal),publisher=publisherForJournal(journal,item.publisher);
-  return [text(publisher).toLowerCase(),journal.toLowerCase().replace(/[^\p{L}\p{N}]/gu,''),canonicalNumber(item.number,publisher)].join('|');
+  const id=canonicalNumber(item.number,publisher)||(publisher==='IEEE'&&item.title?'~'+fingerprint(item.ieee_original_title||item.title):'');
+  return [text(publisher).toLowerCase(),journal.toLowerCase().replace(/[^\p{L}\p{N}]/gu,''),id].join('|');
 }
 const storedManuscriptKey=key=>{
   const [publisher,journal,number]=String(key||'').split('|');
+  if(publisher==='ieee'&&number?.startsWith('~'))return key;
   return manuscriptKey({publisher,journal,number});
 };
+function ieeeTitleMatch(items,observation){
+  const title=fingerprint(observation.ieee_original_title||observation.title);
+  if(!observation.journal||title.length<5)return;
+  const candidates=items.filter(item=>item!==observation&&publisherForJournal(item.journal,item.publisher)==='IEEE'&&
+    fingerprint(canonicalJournal(item.journal))===fingerprint(canonicalJournal(observation.journal))&&
+    (!item.number||!observation.number)&&[item.ieee_original_title,item.title].some(name=>fingerprint(name)===title));
+  if(candidates.length===1)return candidates[0];
+}
 export function findManuscript(data,observation) {
   const key=manuscriptKey(observation),publisher=publisherForJournal(observation.journal,observation.publisher);
   const number=canonicalNumber(observation.number,publisher);
-  if(!number)return;
+  if(!number)return publisher==='IEEE'?ieeeTitleMatch(data.manuscripts,observation):undefined;
   const sameNumber=item=>[item.number,...(item.number_history||[])].some(value=>canonicalNumber(value,publisher)===number);
   const exact=data.manuscripts.find(item=>manuscriptKey(item)===key||(item.number_history||[]).some(number=>manuscriptKey({...item,number})===key));
   if(exact)return exact;
@@ -89,6 +104,7 @@ export function findManuscript(data,observation) {
   // Missing metadata must not split a known code, but distinct non-empty journals stay separate.
   const incomplete=data.manuscripts.filter(item=>publisher&&publisherForJournal(item.journal,item.publisher)===publisher&&sameNumber(item)&&(!item.journal||!observation.journal));
   if(incomplete.length===1)return incomplete[0];
+  if(publisher==='IEEE')return ieeeTitleMatch(data.manuscripts,observation);
   if(publisher==='APS'){
     const candidates=data.manuscripts.filter(item=>sameAPSSubmission(item,observation));
     if(candidates.length===1)return candidates[0];
@@ -120,6 +136,10 @@ export function automaticTrackingLink(value,records=[]){
   const publisher=publisherForJournal(value.journal,publisherOf(value.publisher)||value.publisher);
   const key=manuscriptKey({...value,publisher});
   const matching=records.filter(item=>manuscriptKey(item)===key||(item.number_history||[]).some(number=>manuscriptKey({...item,number})===key));
+  if(publisher==='IEEE'){
+    return matching.filter(item=>item.tracking_mode!=='manual'&&!item.manual_fields?.includes('tracking_url'))
+      .map(item=>ieeeLink(item.tracking_url)).find(Boolean)||IEEE_DASHBOARD;
+  }
   if(publisher==='APS'){
     const generated=apsURL(value.number,value.lookup_author||matching.find(item=>item.lookup_author)?.lookup_author);
     if(generated)return generated;
@@ -135,12 +155,14 @@ export function trackingLinkFromText(body){
   return (explicit&&safeLink(explicit.replace(/[).,]+$/,'')))||links.filter(url=>score(url)>0).sort((a,b)=>score(b)-score(a))[0]||'';
 }
 export function candidateMail(mail) {
+  if(isIEEEMail(mail,mail.text_body||''))return ieeeCandidate(mail);
   const value=[mail.from_email,mail.from_name,mail.subject,mail.text_body?.slice(0,2500)].join(' ');
   return /manuscript|稿件|投稿|submission|physical review|decision on|editorial decision|decision letter|revised article|editorialmanager/i.test(value) &&
     (/manuscript.{0,25}(?:number|id|#)|稿件[编号号]|[A-Z]+-D-\d{2}-\d+|\b[A-Z]{1,3}\d{4,7}\b/i.test(value)||Boolean(publisherOf(mail.from_email+' '+mail.from_name)));
 }
 export function ruleExtract(mail,body) {
   const s=String(body||'');
+  if(isIEEEMail(mail,s))return ieeeExtract(mail,s);
   if(/invit(?:e|ation).{0,30}(?:review|referee)|review invitation/i.test(mail.subject))return null;
   const publisher=publisherOf(mail.from_email+' '+mail.from_name+' '+s.slice(0,1000));
   const number=cleanManuscriptNumber((s.match(/(?:manuscript\s*(?:number|id|no\.?|#)|稿件[编号号]+|accession\s*(?:code|number))\s*[:：#]?\s*([A-Z][A-Z0-9._\-/]{3,90})/i)||s.match(/\b([A-Z]+-D-\d{2}-\d{3,8}(?:R\d+)?)\b/))?.[1]||
@@ -163,14 +185,22 @@ export function applyObservation(data,observation) {
   const observedNumber=cleanManuscriptNumber(observation.number);
   observation={...observation,number:observedNumber,journal:canonicalJournal(observation.journal),publisher:publisherForJournal(observation.journal,observation.publisher)};
   const key=manuscriptKey(observation);
+  if(observation.publisher==='IEEE'&&!observedNumber&&(!observation.title||!observation.journal))return;
   if((data.tombstones||[]).some(value=>value===key||storedManuscriptKey(value)===key))return;
   let item=findManuscript(data,observation);
+  if(!item&&observation.publisher==='IEEE'&&observedNumber&&observation.title&&
+    data.tombstones?.includes(manuscriptKey({...observation,number:''})))return;
   if(item&&(item.archived_at||item.deleted_at))return;
   if(!item) {
     item={id:crypto.randomUUID(),key,publisher:'',journal:'',title:'',authors:'',number:'',status:'unknown',events:[],created_at:observation.date,manual_fields:[]};
     data.manuscripts.push(item);
   }
   item.number_history=[...new Set([...(item.number_history||[]),item.number,observation.number].filter(Boolean))];
+  if(observation.publisher==='IEEE'){
+    if(!observedNumber&&!item.ieee_original_title)item.ieee_original_title=observation.title;
+    if(item.tracking_url&&observation.tracking_url===IEEE_DASHBOARD)observation.tracking_url='';
+    if(item.tracking_url?.includes('/submissionBoard/')&&!observation.tracking_url?.includes('/submissionBoard/'))observation.tracking_url='';
+  }
   if(item.publisher==='APS'&&temporaryAPSNumber(item.number)&&!temporaryAPSNumber(observation.number))item.number=observation.number;
   if(item.publisher==='APS'&&!temporaryAPSNumber(item.number)&&temporaryAPSNumber(observation.number))observation={...observation,number:item.number,tracking_url:item.tracking_url};
   if(revisionNumber(item.number,item.publisher)>revisionNumber(observation.number,item.publisher)&&canonicalNumber(item.number,item.publisher)===canonicalNumber(observation.number,item.publisher))observation={...observation,number:item.number};
@@ -184,7 +214,7 @@ export function applyObservation(data,observation) {
   const sameMail=event=>observation.source==='email'&&event.source==='email'&&event.source_id===observation.source_id&&Date.parse(event.date)===Date.parse(observation.date);
   const unresolved=observation.status!=='unknown'&&item.events.find(event=>sameMail(event)&&event.status==='unknown');
   if(unresolved)Object.assign(unresolved,{status:observation.status,raw_status:observation.raw_status||STATUSES[observation.status],reprocessed_at:new Date().toISOString()});
-  const duplicate=item.events.some(event=>(sameMail(event)&&observation.status==='unknown'&&event.status!=='unknown')||(event.source_id===observation.source_id&&event.status===observation.status&&Date.parse(event.date)===Date.parse(observation.date)&&event.raw_status===(observation.raw_status||STATUSES[observation.status])));
+  const duplicate=item.events.some(event=>(sameMail(event)&&(item.publisher==='IEEE'||observation.status==='unknown'&&event.status!=='unknown'))||(event.source_id===observation.source_id&&event.status===observation.status&&Date.parse(event.date)===Date.parse(observation.date)&&event.raw_status===(observation.raw_status||STATUSES[observation.status])));
   if(!unresolved&&!duplicate)item.events.push({id:crypto.randomUUID(),date:observation.date,status:observation.status,raw_status:observation.raw_status||STATUSES[observation.status],source:observation.source,source_id:observation.source_id,message_ref:observation.message_ref||'',source_url:observation.source_url||'',number:observedNumber||item.number});
   item.events.sort((a,b)=>Date.parse(a.date)-Date.parse(b.date));
   if(observation.metrics)recordMetrics(item,observation.metrics,observation.date,observation.source_url||observation.tracking_url,{source:observation.source,source_id:observation.source_id,status:observation.status});
@@ -238,11 +268,13 @@ export function resetJournalStatistics(data,value){
 }
 
 export function publisherForJournal(journal,publisher='') {
+  if(/^(?:IEEE\b|Proceedings of the IEEE\b)/i.test(text(journal))||ieeeJournal(journal))return 'IEEE';
   if(/^chaos(?::|$)/i.test(text(journal))&&!/solitons/i.test(journal))return 'AIP Publishing';
   return publisherOf(publisher)||publisher;
 }
 export function canonicalJournal(value) {
   const name=text(value,200).normalize('NFKC'),key=name.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  const ieee=ieeeJournal(name);if(ieee)return ieee;
   if(['chaos','chaosaninterdisciplinaryjournalofnonlinearscience'].includes(key))return 'Chaos: An Interdisciplinary Journal of Nonlinear Science';
   if(/^chaossolitons(?:and)?fractals/.test(key))return 'Chaos, Solitons & Fractals';
   if(['physicad','physicadnonlinearphenomena'].includes(key))return 'Physica D: Nonlinear Phenomena';
@@ -253,7 +285,7 @@ function aipRevision(number){
   if(!match)return null;
   return match[1]===undefined?0:match[1]===''?1:Number(match[1])+1;
 }
-const revisionNumber=(number,publisher)=>publisher==='AIP Publishing'?(aipRevision(number)??0):Number(cleanManuscriptNumber(number).match(/\d[.\-_]?R(\d*)$/i)?.[1]||(/\d[.\-_]?R$/i.test(cleanManuscriptNumber(number))?1:0));
+const revisionNumber=(number,publisher)=>publisher==='AIP Publishing'?(aipRevision(number)??0):publisher==='IEEE'?(ieeeRevision(number)??0):Number(cleanManuscriptNumber(number).match(/\d[.\-_]?R(\d*)$/i)?.[1]||(/\d[.\-_]?R$/i.test(cleanManuscriptNumber(number))?1:0));
 export const temporaryAPSNumber=number=>/^es\d{4}[a-z]{3}\d{1,2}_\d+$/i.test(text(number));
 const fingerprint=value=>text(value,2000).normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 export function sameAPSSubmission(a,b) {
@@ -269,7 +301,13 @@ export function reconcileManuscripts(data) {
   data.tombstones=[...new Set((data.tombstones||[]).flatMap(key=>{const [publisher,journal,number]=key.split('|');return [key,manuscriptKey({publisher,journal,number})];}))];
   for(const item of data.manuscripts){item.number=cleanManuscriptNumber(item.number);if(item.number_history)item.number_history=[...new Set(item.number_history.map(cleanManuscriptNumber).filter(Boolean))];item.journal=canonicalJournal(item.journal);item.publisher=publisherForJournal(item.journal,item.publisher);item.key=manuscriptKey(item);}
   const groups=new Map();
-  for(const item of data.manuscripts){const key=canonicalNumber(item.number,item.publisher)?item.key:Symbol();const entries=groups.get(key)||[];entries.push(item);groups.set(key,entries);}
+  for(const item of data.manuscripts){
+    // A number-only notice may be identified by a later message that also gives the title.
+    const pending=item.publisher==='IEEE'&&!item.number&&item.title;
+    const match=pending?ieeeTitleMatch(data.manuscripts.filter(m=>m.number),item):null;
+    const key=match?.key||(canonicalNumber(item.number,item.publisher)||pending?item.key:Symbol());
+    const entries=groups.get(key)||[];entries.push(item);groups.set(key,entries);
+  }
   data.manuscripts=[...groups.values()].map(entries=>{
     if(entries.length===1)return entries[0];
     const sorted=[...entries].sort((a,b)=>Date.parse(b.status_at||b.updated_at||b.created_at)-Date.parse(a.status_at||a.updated_at||a.created_at));
@@ -282,7 +320,8 @@ export function reconcileManuscripts(data) {
     }
     target.manual_fields=[...new Set(entries.flatMap(item=>item.manual_fields||[]))];
     target.number_history=[...new Set(entries.flatMap(item=>[item.number,...(item.number_history||[])]).filter(Boolean))];
-    target.number=[...target.number_history].sort((a,b)=>revisionNumber(b,target.publisher)-revisionNumber(a,target.publisher))[0];
+    target.number=[...target.number_history].sort((a,b)=>revisionNumber(b,target.publisher)-revisionNumber(a,target.publisher))[0]||'';
+    if(target.publisher==='IEEE')target.ieee_original_title=entries.find(m=>m.ieee_original_title)?.ieee_original_title||target.title;
     const events=new Map();
     for(const event of entries.flatMap(item=>item.events||[])){
       const key=[event.source,event.source_id,event.date,event.status].join('|'),old=events.get(key);
@@ -406,6 +445,7 @@ export function recordMetrics(item,metrics,date,url='',observation={}) {
 
 function eventRevision(number,publisher) {
   const value=String(number||'');
+  if(publisher==='IEEE')return ieeeRevision(value);
   if(publisher==='APS')return null;
   if(publisher==='AIP Publishing')return aipRevision(value);
   // R inside an accession code (EXR1134) has no revision meaning.
@@ -432,7 +472,7 @@ export function submissionStages(item) {
 export function submissionRound(item) {
   const explicit=Number.isInteger(Number(item.round))&&Number(item.round)>0?Number(item.round):1;
   const metrics=(item.metric_history||[]).map(row=>metricRevision(row.metrics.revision)).filter(value=>value!==null).map(value=>value+1);
-  const identified=item.publisher==='AIP Publishing'?aipRevision(item.number):null;
+  const identified=item.publisher==='AIP Publishing'?aipRevision(item.number):item.publisher==='IEEE'?ieeeRevision(item.number):null;
   return Math.max(1,explicit,identified===null?1:identified+1,...submissionStages(item).map(event=>event.round),...metrics);
 }
 function reviewSnapshotRows(item,snapshots) {
