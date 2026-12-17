@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mailModel,mailAIStatus} from '../../supabase/functions/mail-api/ai-provider.js';
+import {mailModel,mailAIStatus,lowestCostMailGPT} from '../../supabase/functions/mail-api/ai-provider.js';
 import {vipAvatarHTML} from '../src/vip.js';
 import {translateLatestStep} from '../../supabase/functions/mail-api/translation.js';
 
@@ -10,8 +10,27 @@ function fixture(){let enabled=true,key='private-openai-key';const calls=[];cons
  return{args,calls,set enabled(value){enabled=value;},set key(value){key=value;}};
 }
 test('VIP prioritizes GPT and re-checks membership when an administrator revokes it',async()=>{
- const f=fixture();assert.deepEqual(await mailModel(f.args),{ok:true});assert.equal(f.calls[0].url,'https://api.openai.com/v1/chat/completions');const body=f.calls[0].body;assert.equal(body.model,'gpt-5.4-mini');assert.equal(body.store,false);assert.equal(body.reasoning_effort,'none');assert.equal(body.max_completion_tokens,5000);assert.equal('max_tokens'in body,false);assert.equal('thinking'in body,false);
+ const f=fixture();assert.deepEqual(await mailModel({...f.args,env:name=>name==='OPENAI_MODEL'?'gpt-5.4-mini':f.args.env(name)}),{ok:true});assert.equal(f.calls[0].url,'https://api.openai.com/v1/chat/completions');const body=f.calls[0].body;assert.equal(body.model,lowestCostMailGPT());assert.equal(body.store,false);assert.equal(body.reasoning_effort,body.model==='gpt-6-luna'?'none':undefined);assert.equal(body.max_completion_tokens,5000);assert.equal('max_tokens'in body,false);assert.equal('thinking'in body,false);
  f.enabled=false;await mailModel(f.args);assert.equal(f.calls[1].url,'https://api.deepseek.com/chat/completions');assert.equal(f.calls[1].body.max_tokens,5000);assert.deepEqual(f.calls[1].body.thinking,{type:'disabled'});
+});
+test('the lowest priced live text model switches to Luna at the announced retirement',()=>{
+ const retirement=Date.UTC(2027,0,14);
+ assert.equal(lowestCostMailGPT(retirement-1),'gpt-4o-mini');
+ assert.equal(lowestCostMailGPT(retirement),'gpt-6-luna');
+});
+test('an unavailable low-cost model can use its successor within the same request',async()=>{
+ if(lowestCostMailGPT()!=='gpt-4o-mini')return;
+ const f=fixture(),models=[];
+ const result=await mailModel({...f.args,request:async(url,options)=>{
+  const body=JSON.parse(options.body);
+  models.push(body.model);
+  assert.match(url,/api.openai.com/);
+  if(models.length===1)return new Response('',{status:404});
+  assert.equal(body.reasoning_effort,'none');
+  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'{"ok":true}'}}]}));
+ }});
+ assert.deepEqual(result,{ok:true});
+ assert.deepEqual(models,['gpt-4o-mini','gpt-6-luna']);
 });
 test('missing GPT configuration automatically uses DeepSeek for this request',async()=>{
  const f=fixture();f.key='';assert.deepEqual(await mailModel(f.args),{ok:true});assert.equal(f.calls.length,1);assert.equal(f.calls[0].url,'https://api.deepseek.com/chat/completions');
@@ -47,7 +66,7 @@ test('translation stores only the complete fallback once and subsequent opens us
  const second=await translateLatestStep(options);assert.equal(second.cached,true);assert.equal(second.content,first.content);assert.equal(calls,2);assert.equal(writes,1);
 });
 test('membership metadata exposes the selected provider but no credentials',async()=>{
- const f=fixture(),status=await mailAIStatus(f.args.service,'owner',f.args.env,HTTPError);assert.deepEqual(status,{is_vip:true,ai_provider:'gpt',ai_model:'gpt-5.4-mini'});assert.equal(JSON.stringify(status).includes('key'),false);
+ const f=fixture(),status=await mailAIStatus(f.args.service,'owner',f.args.env,HTTPError);assert.deepEqual(status,{is_vip:true,ai_provider:'gpt',ai_model:lowestCostMailGPT()});assert.equal(JSON.stringify(status).includes('key'),false);
 });
 test('the VIP portrait has one gold badge with a decorative diamond; normal users have neither',()=>{
  const vip=vipAvatarHTML('<span class="avatar">K</span>',true),ordinary=vipAvatarHTML('<span class="avatar">K</span>',false);assert.match(vip,/is-vip/);assert.match(vip,/vip-avatar-diamond/);assert.match(vip,/aria-hidden="true"/);assert.doesNotMatch(ordinary,/is-vip|diamond/);

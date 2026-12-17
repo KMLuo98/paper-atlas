@@ -5,7 +5,7 @@ export async function isVipMember(service, userId, HTTPError) {
   return data?.enabled === true;
 }
 
-export async function selectModelProvider(service, userId, env, HTTPError, {fallbackToDeepSeek = false} = {}) {
+export async function selectModelProvider(service, userId, env, HTTPError, {fallbackToDeepSeek = false, openAIModel} = {}) {
   if (await isVipMember(service, userId, HTTPError)) {
     let key = env('OPENAI_API_KEY');
     if (!key) {
@@ -13,9 +13,10 @@ export async function selectModelProvider(service, userId, env, HTTPError, {fall
       if (error && !fallbackToDeepSeek) throw new HTTPError(503, 'VIP 模型配置暂不可用，请稍后重试');
       if (!error) key = data;
     }
-    if (key) return {key, name: env('OPENAI_MODEL') || 'gpt-5.4-mini', base: 'https://api.openai.com/v1', openAI: true};
+    if (key) return {key, name: openAIModel || env('OPENAI_MODEL') || 'gpt-5.4-mini', base: 'https://api.openai.com/v1', openAI: true};
     if (!fallbackToDeepSeek) throw new HTTPError(503, 'VIP 的 GPT 服务尚未配置，请联系管理员');
   }
+
   return deepSeekProvider(env, HTTPError);
 }
 
@@ -40,3 +41,4 @@ export function modelRequestBody(provider, messages, {json = false, maxTokens = 
   if (json) body.response_format = {type: 'json_object'};
   return body;
 }
+
