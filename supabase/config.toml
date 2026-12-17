@@ -4,6 +4,10 @@ project_id = "paper-atlas"
 # JWT and API tokens are verified inside the handler; login is the only anonymous action.
 verify_jwt = false
 
+[functions.archive-paper-download]
+# The archive verifies current-library credentials before signing an archived PDF.
+verify_jwt = false
+
 [functions.mail-api]
 # Every user action verifies Auth server-side; OAuth callbacks and scheduled sync use separate one-time/service-only credentials.
 verify_jwt = false

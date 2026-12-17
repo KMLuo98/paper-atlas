@@ -1,4 +1,5 @@
 import {libraryRevision, syncLibrary} from './library-sync.js';
+import {isMissingPaperObject} from '../supabase/functions/_shared/paper-archive.js';
 
 export function libraryFiles(papers, {includeTrash = false} = {}) {
   const files = new Map();
@@ -12,7 +13,7 @@ export function libraryFiles(papers, {includeTrash = false} = {}) {
   return files;
 }
 
-export function createDeviceLibrary({db, project, owner, archiveProject, storage = globalThis.caches, preferences = globalThis.localStorage,
+export function createDeviceLibrary({db, project, owner, archiveProject, archiveDownload, storage = globalThis.caches, preferences = globalThis.localStorage,
   origin = globalThis.location?.origin || 'https://paper-atlas.local', locks = globalThis.navigator?.locks, fetcher = fetch}) {
   const cacheName = url => `paper-atlas-device-v1:${url}:${owner}`;
   const name = cacheName(project);
@@ -89,6 +90,24 @@ export function createDeviceLibrary({db, project, owner, archiveProject, storage
     if (!validPath(path) || !blob?.size) return false;
     return write(fileURL(path), blob, blob.type || 'application/octet-stream');
   }
+
+  async function cloudFileResponse(path) {
+    const {data,error} = await db.storage.from('papers').createSignedUrl(path, 600);
+    const direct = error ? null : await fetcher(data.signedUrl, {signal:unplug.signal});
+    if (!archiveDownload || (error ? !isMissingPaperObject(error) : direct.status !== 404)) {
+      if (error) throw error;
+      return direct;
+    }
+    const paper = (snapshot || await readSnapshot())?.papers.find(p => p.file_path === path && !p.deleted_at);
+    if (!paper) {
+      if (error) throw error;
+      return direct;
+    }
+    await direct?.body?.cancel();
+    if (closed) throw new Error('Library session ended');
+    const {url} = await archiveDownload(paper.id);
+    return fetcher(url, {signal:unplug.signal});
+  }
   async function fetchFile(path) {
     if (closed || !validPath(path)) throw new Error('Invalid library file');
     if (!inFlight.has(path)) {
@@ -98,9 +117,7 @@ export function createDeviceLibrary({db, project, owner, archiveProject, storage
         const cached = await read(url) || await (await archiveStore())?.match(url).catch(() => undefined);
         if (closed) throw new Error('Library session ended');
         if (cached) return {blob: await cached.blob(), saved: true};
-        const {data, error} = await db.storage.from('papers').createSignedUrl(path, 600);
-        if (error) throw error;
-        const response = await fetcher(data.signedUrl, {signal: unplug.signal});
+        const response = await cloudFileResponse(path);
         if (!response.ok) throw Object.assign(new Error(`无法读取文件 / Unable to load file (${response.status})`), {status: response.status});
         const blob = await response.blob();
         if (!blob.size) throw new Error('文件为空 / Empty library file');

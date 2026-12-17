@@ -29,8 +29,11 @@ export function savedSessionUser() {
 const deviceLibraries = new Map();
 export function deviceLibrary(owner) {
   if (!owner || !db) return null;
-  if (!deviceLibraries.has(owner)) deviceLibraries.set(owner, createDeviceLibrary({db, project: cloudConfig.url, owner,
-    archiveProject: usesHostedProject ? archiveProjectURL : undefined}));
+  if (!deviceLibraries.has(owner)) deviceLibraries.set(owner, createDeviceLibrary({
+    db, project:cloudConfig.url, owner,
+    archiveProject:usesHostedProject ? archiveProjectURL : undefined,
+    archiveDownload:usesHostedProject ? paperId => api('download',{paper_id:paperId}) : undefined
+  }));
   return deviceLibraries.get(owner);
 }
 export function forgetDeviceLibrary(owner) {

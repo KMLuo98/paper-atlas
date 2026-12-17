@@ -113,3 +113,28 @@ test('the same account can still read an archived PDF cached before switching pr
   const anotherAccount = createDeviceLibrary({db, storage, owner:'other', project:current, archiveProject:old});
   assert.equal((await anotherAccount.cachedFilePaths(new Map([['owner/archive.pdf',7]]))).size,0);
 });
+
+test('an uncached PDF missing from current storage is read from the archive and saved locally', async () => {
+  const files=new Map();
+  const storage={async open(){return {
+    async match(key){return files.get(key)?.clone();},
+    async put(key,response){files.set(key,response.clone());}
+  };}};
+  const db=cloud();
+  const path='owner/archive.pdf';
+  db.rows.papers.push({id:'paper',user_id:'owner',title:'Paper',created_at:'2026-11-01',file_path:path});
+  db.storage={from:()=>({async createSignedUrl(){return {error:{statusCode:'404',message:'Object not found'}};}})};
+  const signed=[];
+  const config={db,storage,owner:'owner',project:'https://library.example.test',
+    async archiveDownload(id){signed.push(id);return {url:'https://archive.example.test/signed'};},
+    async fetcher(url){assert.equal(url,'https://archive.example.test/signed');return new Response('%PDF-fixture',{headers:{'Content-Type':'application/pdf'}});}
+  };
+  const first=createDeviceLibrary(config);
+  await first.sync();
+  assert.equal(await (await first.file(path)).text(),'%PDF-fixture');
+  const reopened=createDeviceLibrary(config);
+  await reopened.saveForOffline(path);
+  assert.deepEqual(signed,['paper']);
+  await assert.rejects(reopened.file('owner/unknown.pdf'),{message:'Object not found'});
+  assert.deepEqual(signed,['paper']);
+});

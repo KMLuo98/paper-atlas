@@ -1,5 +1,6 @@
 import {publicTrafficReport} from '../_shared/traffic-usage.js';
 import {paperStoragePaths} from '../_shared/paper-files.js';
+import {archiveReferenceAction,isArchiveSignedURL,isMissingPaperObject,libraryProjectURL,paperArchiveURL} from '../_shared/paper-archive.js';
 import {discoverAuthorInformation} from '../_shared/author-information.js';
 import {pinyin} from 'npm:pinyin-pro@3.29.5';
 import {profiledAuthorNetwork} from '../_shared/author-directory.js';
@@ -25,6 +26,7 @@ import { citationNetwork, exportCitations, filename, normalize, searchPapers } f
 
 const env=(name:string)=>Deno.env.get(name)||'';
 const service=createClient(env('SUPABASE_URL'),env('SUPABASE_SERVICE_ROLE_KEY'),{auth:{persistSession:false,autoRefreshToken:false}});
+const hasPaperArchive=env('SUPABASE_URL').replace(/\/$/,'')===libraryProjectURL;
 const metadataColumns='supplementary_files,references_edited_at,id,title,journal,journal_abbr,published_at,doi,volume,issue,pages,authors,keywords,keyword_pairs,keywords_edited_at,publication_status,tags,search_terms,references,summary,favorite,status,analysis_error,analysis_coverage,analyzed_at,created_at,updated_at,citation_count,citation_source,citation_url,citation_checked_at,arxiv_id,arxiv_date,preprint_url,publication_lookup_at,publication_lookup_status';
 class HTTPError extends Error { constructor(public status:number,message:string,public retryAfter?:number){super(message);} }
 const str=(v:unknown,max=1000)=>typeof v==='string'?v.slice(0,max).trim():'';
@@ -173,8 +175,8 @@ Deno.serve(async(req:Request)=>{
     let userId='',external=false;
     if(token.startsWith('pa_')){external=true;const {data,error}=await service.from('api_keys').select('user_id,expires_at').eq('key_hash',await sha(token)).maybeSingle();if(error||!data||new Date(data.expires_at)<=new Date())throw new HTTPError(401,'访问令牌无效或已过期');userId=data.user_id;}
     else{const {data,error}=await service.auth.getUser(token);if(error||!data.user)throw new HTTPError(401,'请先登录');userId=data.user.id;}
-    await limit('api:'+userId,60);
-    const readActions=['list','get','download','citations','network'];if(external&&!readActions.includes(action))throw new HTTPError(403,'此令牌仅允许读取文献');
+    const readActions=['list','get','download','citations','network',archiveReferenceAction];if(external&&!readActions.includes(action))throw new HTTPError(403,'此令牌仅允许读取文献');
+    await limit((action===archiveReferenceAction?'archive-reference:':'api:')+userId,60);
     if(action.startsWith('admin_'))return json(await adminAction({service,userId,action,body,limit,createAuth:()=>createClient(env('SUPABASE_URL'),env('SUPABASE_ANON_KEY'),{auth:{persistSession:false,autoRefreshToken:false}}),HTTPError}));
     const {model,completeChat}=requestModels(userId);
     async function ownPaper(id:unknown,columns=metadataColumns){if(typeof id!=='string'||!/^[0-9a-f-]{36}$/i.test(id))throw new HTTPError(400,'无效文献 ID');const {data,error}=await service.from('papers').select(columns).eq('id',id).eq('user_id',userId).is('deleted_at',null).maybeSingle();if(error)throw new HTTPError(503,'文献读取失败');if(!data)throw new HTTPError(404,'文献不存在或无权访问');return normalizePaperJournal(data) as any;}
@@ -184,7 +186,34 @@ Deno.serve(async(req:Request)=>{
     if(action==='traffic_usage')return json({projects:publicTrafficReport(env('PAPER_ATLAS_EGRESS_REPORT'))});
     if(action==='storage_status'){const [storage,ai]=await Promise.all([service.rpc('account_storage_stats',{target_ids:[userId]}),service.rpc('account_ai_stats',{target_ids:[userId]})]);if(storage.error||ai.error)throw new HTTPError(503,'账户额度读取失败');return json({...storage.data?.[0],...ai.data?.[0]});}
     if(action==='get')return json({paper:await ownPaper(body.paper_id)});
-    if(action==='download'){const p=await ownPaper(body.paper_id,'id,title,journal,journal_abbr,published_at,publication_status,file_path');const {data,error}=await service.storage.from('papers').createSignedUrl(p.file_path,300,{download:filename(p)});if(error)throw new HTTPError(503,'无法生成文件下载地址');return json({url:data.signedUrl,expires_in:300,filename:filename(p)});}
+    if(action===archiveReferenceAction||action==='download'){
+      const paper=await ownPaper(body.paper_id,'id,title,journal,journal_abbr,published_at,publication_status,file_path');
+      const name=filename(paper);
+      if(action===archiveReferenceAction){
+        if(!hasPaperArchive)throw new HTTPError(404,'此项目未配置归档');
+        return json({paper_id:paper.id,owner_id:userId,path:paper.file_path,filename:name});
+      }
+      const {data,error}=await service.storage.from('papers').createSignedUrl(paper.file_path,300,{download:name});
+      if(!error)return json({url:data.signedUrl,expires_in:300,filename:name});
+      if(!isMissingPaperObject(error))throw new HTTPError(503,'无法生成文件下载地址');
+      if(!hasPaperArchive)throw new HTTPError(404,'未找到论文原文');
+
+      const archived=await fetch(paperArchiveURL+'/functions/v1/archive-paper-download',{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(20_000),
+        headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
+        body:JSON.stringify({paper_id:paper.id})
+      }).catch(()=>null);
+      if(!archived)throw new HTTPError(503,'暂时无法读取归档，请稍后重试');
+      if(!archived.ok){
+        await archived.body?.cancel();
+        if(archived.status===404)throw new HTTPError(404,'归档中未找到对应的 PDF');
+        if(archived.status===429)throw new HTTPError(429,'请求过于频繁，请稍后重试',Number(archived.headers.get('Retry-After'))||61);
+        throw new HTTPError(503,'暂时无法读取归档，请稍后重试');
+      }
+      const link=await archived.json().catch(()=>null);
+      if(!isArchiveSignedURL(link?.url))throw new HTTPError(503,'归档返回的下载地址无效');
+      return json({url:link.url,expires_in:300,filename:name});
+    }
     if(action==='citations'||action==='network'){
       const library=await allPapers();let papers=library;if(body.paper_ids!==undefined){if(!Array.isArray(body.paper_ids)||body.paper_ids.some((id:unknown)=>typeof id!=='string'))throw new HTTPError(400,'paper_ids 必须为 ID 数组');papers=papers.filter(p=>body.paper_ids.includes(p.id));}
       if(action==='network')return json(body.kind==='authors'?profiledAuthorNetwork(library,await readAuthorProfiles(service,userId,HTTPError),papers):citationNetwork(papers));

@@ -10,14 +10,15 @@ import {normalizePaperJournal} from '../supabase/functions/_shared/journals.js';
 import {arxivID} from '../supabase/functions/_shared/publication.js';
 import {chatAction} from '../supabase/functions/_shared/chat.js';
 import {deepSeekProvider,modelRequestBody,selectModelProvider} from '../supabase/functions/_shared/vip.js';
+import {archiveReferenceAction,isArchiveSignedURL,isMissingPaperObject,libraryProjectURL,paperArchiveURL} from '../supabase/functions/_shared/paper-archive.js';
 
 const id='12345678-1234-1234-1234-123456789012';
 const chat={action:'chat',conversation_id:id,request_id:'12345678-1234-1234-1234-123456789013',message:'Test'};
 const source=stripTypeScriptTypes(fs.readFileSync(new URL('../supabase/functions/library-api/index.ts',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,''),{mode:'transform'});
-function fixture({modelStatus=200, rateLimited=false, vip=false, openAIKey='', vaultKey='', vaultError=false, responses={}, fullText='Unpublished manuscript on complex networks. '.repeat(1500)}={}) {
+function fixture({modelStatus=200, rateLimited=false, vip=false, openAIKey='', vaultKey='', vaultError=false, responses={}, hosted=false, fileMissing=false, fullText='Unpublished manuscript on complex networks. '.repeat(1500)}={}) {
   let handler, saved, vaultReads=0;
-  const inputs=[], requests=[], messages=[], allowance=[];
-  const row={id,title:'Manuscript',full_text:fullText};
+  const inputs=[], requests=[], messages=[], allowance=[], archiveRequests=[];
+  const row={id,title:'Manuscript',full_text:fullText,file_path:'owner/'+id+'.pdf'};
   function chatMessages() {
     const filters=[];
     let insertion;
@@ -49,6 +50,13 @@ function fixture({modelStatus=200, rateLimited=false, vip=false, openAIKey='', v
       throw Error('Unexpected RPC '+name);
     },
     auth:{getUser:async token=>token==='test-token'?{data:{user:{id:'owner'}}}:{data:{user:null},error:Error('denied')}},
+    storage:{from(bucket){
+      assert.equal(bucket,'papers');
+      return {async createSignedUrl(path){
+        assert.equal(path,row.file_path);
+        return fileMissing?{error:{statusCode:'404',message:'Object not found'}}:{data:{signedUrl:libraryProjectURL+'/signed.pdf'}};
+      }};
+    }},
     from(table){
       if(table==='account_vip_memberships')return {select(){return this;},eq(key,value){assert.equal(key,'user_id');assert.equal(value,'owner');return this;},maybeSingle:async()=>({data:{enabled:vip}})};
       if(table==='chat_messages')return chatMessages();
@@ -61,9 +69,13 @@ function fixture({modelStatus=200, rateLimited=false, vip=false, openAIKey='', v
     }
   };
   const pairs=[['domain','复杂网络'],['topic','同步'],['problem','结构重构'],['method','变分方法'],['method','数值模拟'],['phenomenon','稳定态'],['conclusion','稀疏恢复'],['conclusion','鲁棒性']].map(([kind,zh],n)=>({kind,zh,en:'term '+n,importance:100-n}));
-  const settings={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fake-service-key',LLM_API_KEY:'fake-llm-key',OPENAI_API_KEY:openAIKey};
-  vm.runInNewContext(source,{Deno:{env:{get:key=>settings[key]},serve:fn=>{handler=fn;}},createClient:()=>service,system:analysisPrompt,keywordPrompt,validateAnalysis,normalizeKeywordPairs,validKeywordHierarchy,keywordFields,ModelJSONError,requestModelJSON,normalizePaperJournal,arxivID,selectModelProvider,deepSeekProvider,modelRequestBody,literatureSearch:async payload=>({source:'Crossref',query:payload.query,results:[]}),chatAction,URL,Request,Response,AbortSignal,DOMException,TextEncoder,crypto,console,
+  const settings={SUPABASE_URL:hosted?libraryProjectURL:'https://project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fake-service-key',LLM_API_KEY:'fake-llm-key',OPENAI_API_KEY:openAIKey};
+  vm.runInNewContext(source,{Deno:{env:{get:key=>settings[key]},serve:fn=>{handler=fn;}},createClient:()=>service,system:analysisPrompt,keywordPrompt,validateAnalysis,normalizeKeywordPairs,validKeywordHierarchy,keywordFields,ModelJSONError,requestModelJSON,normalizePaperJournal,arxivID,selectModelProvider,deepSeekProvider,modelRequestBody,literatureSearch:async payload=>({source:'Crossref',query:payload.query,results:[]}),chatAction,archiveReferenceAction,isArchiveSignedURL,isMissingPaperObject,libraryProjectURL,paperArchiveURL,URL,Request,Response,AbortSignal,DOMException,TextEncoder,crypto,console,filename:paper=>paper.title+'.pdf',
     fetch:async(url,options)=>{
+      if(url===paperArchiveURL+'/functions/v1/archive-paper-download'){
+        archiveRequests.push({authorization:options.headers.Authorization,body:JSON.parse(options.body)});
+        return Response.json({url:paperArchiveURL+'/storage/v1/object/sign/papers/'+row.file_path+'?token=fixture'});
+      }
       if(url.endsWith('/models'))return Response.json({data:[{id:'deepseek-flash'}]});
       const body=JSON.parse(options.body);
       const isJSON=body.response_format?.type==='json_object';
@@ -96,8 +108,26 @@ function fixture({modelStatus=200, rateLimited=false, vip=false, openAIKey='', v
       if(truncated)return Response.json({choices:[{finish_reason:'length',message:{content:'{"title":"paper","references":['}}]});
       return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({title:'Unpublished research',publication_status:'unpublished',authors:[{name:'Researcher'}],keyword_pairs:pairs,summary:'研究问题：重构网络。方法：变分方法。主要结论/现象：恢复稳定态网络。局限与待核验：未发表稿件。'})}}]});
     }});
-  return {request:(body,token='test-token')=>handler(new Request('https://project.supabase.co/functions/v1/library-api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})),inputs,requests,allowance,messages,get attempts(){return requests.length;},get saved(){return saved;},get vaultReads(){return vaultReads;}};
+  return {request:(body,token='test-token')=>handler(new Request('https://project.supabase.co/functions/v1/library-api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})),inputs,requests,allowance,messages,archiveRequests,get attempts(){return requests.length;},get saved(){return saved;},get vaultReads(){return vaultReads;}};
 }
+
+test('the hosted download uses the archive only for a missing owned PDF',async()=>{
+  const action={action:'download',paper_id:id};
+  const hosted=fixture({hosted:true,fileMissing:true});
+  assert.equal((await hosted.request(action,'invalid')).status,401);
+  const copy=await hosted.request(action);
+  assert.equal(copy.status,200);
+  assert.equal(new URL((await copy.json()).url).origin,paperArchiveURL);
+  assert.deepEqual(hosted.archiveRequests,[{authorization:'Bearer test-token',body:{paper_id:id}}]);
+  const reference=await hosted.request({action:archiveReferenceAction,paper_id:id});
+  assert.equal((await reference.json()).owner_id,'owner');
+  const available=fixture({hosted:true});
+  assert.equal(new URL((await (await available.request(action)).json()).url).origin,libraryProjectURL);
+  assert.deepEqual(available.archiveRequests,[]);
+  const independent=fixture({fileMissing:true});
+  assert.equal((await independent.request(action)).status,404);
+  assert.deepEqual(independent.archiveRequests,[]);
+});
 test('long papers send only the first two pages to the model',async()=>{
  const sample='[Page 1]\nOpening page.\n[Page 2]\nSecond page.'+'乙'.repeat(18000)+'\n';
  const fullText=sample+'[Page 3]\nThird page '+ '甲'.repeat(600000);
